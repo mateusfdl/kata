@@ -11,3 +11,9 @@ pub const sorted_slice = @import("sorted_slice.zig");
 pub const stack = @import("stack.zig");
 pub const static_allocator = @import("static_allocator.zig");
 pub const table_memory = @import("table_memory.zig");
+
+test {
+    const std = @import("std");
+
+    std.testing.refAllDecls(@This());
+}
