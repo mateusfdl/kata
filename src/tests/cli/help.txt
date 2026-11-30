@@ -1,0 +1,12 @@
+usage: kata  (same as kata daemon)
+usage: kata daemon [--root <dir>]
+usage: kata check [path] [--json|--text|--sarif] [--fix|--fix-unsafe] [--baseline <ref>]
+usage: kata facts <file>
+usage: kata test <rules-dir>
+usage: kata query '<kata rule>' [path] --lang <ts|tsx|go|zig> [--json|--text|--sarif]
+usage: kata stop
+usage: kata new-rule <ts|tsx|go|zig> <rule-id>
+usage: kata --lang <ts|tsx|go|zig> [--filename <path>] < source
+usage: kata --filename <path> < source  (infer language from the file extension)
+usage: kata --version
+usage: kata --help

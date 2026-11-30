@@ -173,3 +173,232 @@ fn addRulesRaisedAfterRef(
         if (!enforced) try backdated.getPtr(lang).put(arena, setting.id, {});
     }
 }
+
+test "check: baseline demotes committed errors and keeps new ones" {
+    const reports = @import("../reports.zig");
+    const test_fixture = @import("../test_fixture.zig");
+    const commitTree = @import("../tests/cli/repository.zig").commitTree;
+    const TmpProject = @import("../tests/fs/utils.zig").TmpProject;
+    const analysis = @import("analysis.zig");
+    const Exit = @import("exit.zig").Exit;
+
+    const gpa = std.testing.allocator;
+    const io = std.testing.io;
+
+    const fixture = try test_fixture.Fixture.init(gpa, &.{.ts}, "no-as-any", test_fixture.no_as_any_rule);
+    defer fixture.deinit();
+
+    const project = try TmpProject.init();
+    defer project.deinit();
+
+    try commitTree(gpa, io, project.tmp.dir, &.{.{ .path = "a.ts", .data = "const x = foo as any;\n" }});
+    try project.tmp.dir.writeFile(io, .{ .sub_path = "a.ts", .data = "const x = foo as any;\nconst y = bar as any;\n" });
+
+    var out: std.Io.Writer.Allocating = .init(gpa);
+    defer out.deinit();
+
+    var reporter: reports.Reporter = .{ .text = .{ .writer = &out.writer } };
+    var arena = std.heap.ArenaAllocator.init(gpa);
+    defer arena.deinit();
+    const baseline = try Baseline.open(io, gpa, arena.allocator(), project.root, "HEAD", null, &fixture.rule_set);
+
+    const outcome = try analysis.run(io, gpa, &fixture.engine, .{ .target = project.root, .baseline = baseline }, &reporter);
+
+    try std.testing.expectEqual(Exit.violations, outcome);
+    const written = out.written();
+    try std.testing.expect(std.mem.indexOf(u8, written, "a.ts:1:11 warn [no-as-any]") != null);
+    try std.testing.expect(std.mem.indexOf(u8, written, "a.ts:2:11 [no-as-any]") != null);
+    try std.testing.expect(std.mem.indexOf(u8, written, "checked 1 files, 1 violations, 1 warnings") != null);
+}
+
+test "check: baseline exits clean when every error is committed" {
+    const reports = @import("../reports.zig");
+    const test_fixture = @import("../test_fixture.zig");
+    const commitTree = @import("../tests/cli/repository.zig").commitTree;
+    const TmpProject = @import("../tests/fs/utils.zig").TmpProject;
+    const analysis = @import("analysis.zig");
+    const Exit = @import("exit.zig").Exit;
+
+    const gpa = std.testing.allocator;
+    const io = std.testing.io;
+
+    const fixture = try test_fixture.Fixture.init(gpa, &.{.ts}, "no-as-any", test_fixture.no_as_any_rule);
+    defer fixture.deinit();
+
+    const project = try TmpProject.init();
+    defer project.deinit();
+
+    try commitTree(gpa, io, project.tmp.dir, &.{.{ .path = "a.ts", .data = "const x = foo as any;\n" }});
+    try project.tmp.dir.writeFile(io, .{ .sub_path = "a.ts", .data = "const x = foo as any;\n" });
+
+    var out: std.Io.Writer.Allocating = .init(gpa);
+    defer out.deinit();
+
+    var reporter: reports.Reporter = .{ .text = .{ .writer = &out.writer } };
+    var arena = std.heap.ArenaAllocator.init(gpa);
+    defer arena.deinit();
+    const baseline = try Baseline.open(io, gpa, arena.allocator(), project.root, "HEAD", null, &fixture.rule_set);
+
+    const outcome = try analysis.run(io, gpa, &fixture.engine, .{ .target = project.root, .baseline = baseline }, &reporter);
+
+    try std.testing.expectEqual(Exit.clean, outcome);
+    try std.testing.expect(std.mem.indexOf(u8, out.written(), "checked 1 files, 0 violations, 1 warnings") != null);
+}
+
+test "check: baseline keeps errors in files absent at the ref" {
+    const reports = @import("../reports.zig");
+    const test_fixture = @import("../test_fixture.zig");
+    const commitTree = @import("../tests/cli/repository.zig").commitTree;
+    const TmpProject = @import("../tests/fs/utils.zig").TmpProject;
+    const analysis = @import("analysis.zig");
+    const Exit = @import("exit.zig").Exit;
+
+    const gpa = std.testing.allocator;
+    const io = std.testing.io;
+
+    const fixture = try test_fixture.Fixture.init(gpa, &.{.ts}, "no-as-any", test_fixture.no_as_any_rule);
+    defer fixture.deinit();
+
+    const project = try TmpProject.init();
+    defer project.deinit();
+
+    try commitTree(gpa, io, project.tmp.dir, &.{.{ .path = "seed.md", .data = "seed\n" }});
+    try project.tmp.dir.writeFile(io, .{ .sub_path = "a.ts", .data = "const x = foo as any;\n" });
+
+    var out: std.Io.Writer.Allocating = .init(gpa);
+    defer out.deinit();
+
+    var reporter: reports.Reporter = .{ .text = .{ .writer = &out.writer } };
+    var arena = std.heap.ArenaAllocator.init(gpa);
+    defer arena.deinit();
+    const baseline = try Baseline.open(io, gpa, arena.allocator(), project.root, "HEAD", null, &fixture.rule_set);
+
+    const outcome = try analysis.run(io, gpa, &fixture.engine, .{ .target = project.root, .baseline = baseline }, &reporter);
+
+    try std.testing.expectEqual(Exit.violations, outcome);
+    try std.testing.expect(std.mem.indexOf(u8, out.written(), "checked 1 files, 1 violations, 0 warnings") != null);
+}
+
+test "check: baseline backdates a rule enabled after the ref" {
+    const reports = @import("../reports.zig");
+    const test_fixture = @import("../test_fixture.zig");
+    const commitTree = @import("../tests/cli/repository.zig").commitTree;
+    const TmpProject = @import("../tests/fs/utils.zig").TmpProject;
+    const analysis = @import("analysis.zig");
+    const Exit = @import("exit.zig").Exit;
+
+    const gpa = std.testing.allocator;
+    const io = std.testing.io;
+
+    const fixture = try test_fixture.Fixture.init(gpa, &.{.ts}, "no-as-any", test_fixture.no_as_any_rule);
+    defer fixture.deinit();
+    fixture.rule_set.by_lang.getPtr(.ts).items[0].origin = .project;
+
+    const project = try TmpProject.init();
+    defer project.deinit();
+
+    try commitTree(gpa, io, project.tmp.dir, &.{.{ .path = "seed.md", .data = "seed\n" }});
+    try project.tmp.dir.writeFile(io, .{ .sub_path = "a.ts", .data = "const x = foo as any;\n" });
+
+    var arena = std.heap.ArenaAllocator.init(gpa);
+    defer arena.deinit();
+    const baseline = try Baseline.open(io, gpa, arena.allocator(), project.root, "HEAD", project.root, &fixture.rule_set);
+    const backdated = baseline.backdated.get(.ts).keys();
+
+    try std.testing.expectEqual(@as(usize, 1), backdated.len);
+    try std.testing.expectEqualStrings("no-as-any", backdated[0]);
+
+    var out: std.Io.Writer.Allocating = .init(gpa);
+    defer out.deinit();
+
+    var reporter: reports.Reporter = .{ .text = .{ .writer = &out.writer } };
+    const outcome = try analysis.run(io, gpa, &fixture.engine, .{ .target = project.root, .baseline = baseline }, &reporter);
+
+    try std.testing.expectEqual(Exit.clean, outcome);
+    const written = out.written();
+    try std.testing.expect(std.mem.indexOf(u8, written, "a.ts:1:11 warn [no-as-any]") != null);
+    try std.testing.expect(std.mem.indexOf(u8, written, "checked 1 files, 0 violations, 1 warnings") != null);
+}
+
+test "check: baseline backdates a severity raise in rules.yaml" {
+    const reports = @import("../reports.zig");
+    const test_fixture = @import("../test_fixture.zig");
+    const commitTree = @import("../tests/cli/repository.zig").commitTree;
+    const TmpProject = @import("../tests/fs/utils.zig").TmpProject;
+    const analysis = @import("analysis.zig");
+    const Exit = @import("exit.zig").Exit;
+
+    const gpa = std.testing.allocator;
+    const io = std.testing.io;
+
+    const fixture = try test_fixture.Fixture.init(gpa, &.{.ts}, "no-as-any", test_fixture.no_as_any_rule);
+    defer fixture.deinit();
+    fixture.rule_set.by_lang.getPtr(.ts).items[0].origin = .project;
+
+    const project = try TmpProject.init();
+    defer project.deinit();
+
+    const rule_path = ".kata/rules/ts/no-as-any.kata";
+    const yaml_path = ".kata/rules.yaml";
+    try commitTree(gpa, io, project.tmp.dir, &.{
+        .{ .path = rule_path, .data = test_fixture.no_as_any_rule },
+        .{ .path = yaml_path, .data = "rules:\n  ts:\n    no-as-any:\n      severity: warn\n" },
+    });
+    try project.tmp.dir.writeFile(io, .{ .sub_path = "a.ts", .data = "const x = foo as any;\n" });
+
+    var arena = std.heap.ArenaAllocator.init(gpa);
+    defer arena.deinit();
+    const baseline = try Baseline.open(io, gpa, arena.allocator(), project.root, "HEAD", project.root, &fixture.rule_set);
+    const backdated = baseline.backdated.get(.ts).keys();
+
+    try std.testing.expectEqual(@as(usize, 1), backdated.len);
+    try std.testing.expectEqualStrings("no-as-any", backdated[0]);
+
+    var out: std.Io.Writer.Allocating = .init(gpa);
+    defer out.deinit();
+
+    var reporter: reports.Reporter = .{ .text = .{ .writer = &out.writer } };
+    const outcome = try analysis.run(io, gpa, &fixture.engine, .{ .target = project.root, .baseline = baseline }, &reporter);
+
+    try std.testing.expectEqual(Exit.clean, outcome);
+    try std.testing.expect(std.mem.indexOf(u8, out.written(), "checked 1 files, 0 violations, 1 warnings") != null);
+}
+
+test "check: baseline does not backdate an unchanged error rule" {
+    const reports = @import("../reports.zig");
+    const test_fixture = @import("../test_fixture.zig");
+    const commitTree = @import("../tests/cli/repository.zig").commitTree;
+    const TmpProject = @import("../tests/fs/utils.zig").TmpProject;
+    const analysis = @import("analysis.zig");
+    const Exit = @import("exit.zig").Exit;
+
+    const gpa = std.testing.allocator;
+    const io = std.testing.io;
+
+    const fixture = try test_fixture.Fixture.init(gpa, &.{.ts}, "no-as-any", test_fixture.no_as_any_rule);
+    defer fixture.deinit();
+    fixture.rule_set.by_lang.getPtr(.ts).items[0].origin = .project;
+
+    const project = try TmpProject.init();
+    defer project.deinit();
+
+    const rule_path = ".kata/rules/ts/no-as-any.kata";
+    try commitTree(gpa, io, project.tmp.dir, &.{.{ .path = rule_path, .data = test_fixture.no_as_any_rule }});
+    try project.tmp.dir.writeFile(io, .{ .sub_path = "a.ts", .data = "const x = foo as any;\n" });
+
+    var arena = std.heap.ArenaAllocator.init(gpa);
+    defer arena.deinit();
+    const baseline = try Baseline.open(io, gpa, arena.allocator(), project.root, "HEAD", project.root, &fixture.rule_set);
+    const backdated = baseline.backdated.get(.ts).keys();
+
+    try std.testing.expectEqual(@as(usize, 0), backdated.len);
+
+    var out: std.Io.Writer.Allocating = .init(gpa);
+    defer out.deinit();
+
+    var reporter: reports.Reporter = .{ .text = .{ .writer = &out.writer } };
+    const outcome = try analysis.run(io, gpa, &fixture.engine, .{ .target = project.root, .baseline = baseline }, &reporter);
+
+    try std.testing.expectEqual(Exit.violations, outcome);
+    try std.testing.expect(std.mem.indexOf(u8, out.written(), "checked 1 files, 1 violations, 0 warnings") != null);
+}

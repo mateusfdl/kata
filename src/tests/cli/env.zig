@@ -1,9 +1,7 @@
 const std = @import("std");
 
-const Env = @import("env.zig").Env;
+const Env = @import("../../cli/env.zig").Env;
 
-/// An `Env` for tests: captured stdout and stderr, fixed stdin, and an
-/// environment that starts empty.
 pub const TestEnv = struct {
     arena: std.heap.ArenaAllocator,
     environ: std.process.Environ.Map,

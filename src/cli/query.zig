@@ -62,3 +62,80 @@ pub fn execute(env: Env, parsed: Args) !Exit {
 
     return analysis.report(env, &engine, analysis_command, .{ .target = parsed.target }, parsed.format);
 }
+
+test "query: grammar maps every flag to its option" {
+    try std.testing.expectEqualDeep(
+        command.Result{ .ok = .{ .text = "rule", .target = "src", .lang = "ts,tsx", .format = .json } },
+        command.parse(&.{ "--lang", "ts,tsx", "rule", "src", "--json" }),
+    );
+    try std.testing.expectEqualDeep(
+        command.Result{ .ok = .{ .text = "rule", .lang = "go", .format = .sarif } },
+        command.parse(&.{ "rule", "--lang=go", "--sarif" }),
+    );
+    try std.testing.expectEqualDeep(
+        command.Result{ .ok = .{ .text = "rule", .lang = "go", .format = .text } },
+        command.parse(&.{ "rule", "--text", "--lang=go" }),
+    );
+}
+
+test "query: unsupported language in a list is usage" {
+    const TestEnv = @import("../tests/cli/env.zig").TestEnv;
+
+    const as_any_query = @embedFile("../tests/cli/rules/as-any-query.kata");
+
+    var terminal: TestEnv = .init("");
+    defer terminal.deinit();
+    const outcome = execute(terminal.env(), .{ .text = as_any_query, .target = ".", .lang = "ts,python" });
+
+    try std.testing.expectError(error.UsageReported, outcome);
+    try std.testing.expectEqualStrings("kata query: unsupported language: \"python\" (expected ts, tsx, go, or zig)\n", terminal.err.written());
+}
+
+test "query: missing --lang is usage" {
+    try std.testing.expectEqualDeep(
+        command.Result{ .invalid = .{ .missing_flag = "--lang is required (expected ts, tsx, go, or zig)" } },
+        command.parse(&.{"rule"}),
+    );
+}
+
+test "query: file errors identify the query command" {
+    const TestEnv = @import("../tests/cli/env.zig").TestEnv;
+    const TmpProject = @import("../tests/fs/utils.zig").TmpProject;
+
+    const as_any_query = @embedFile("../tests/cli/rules/as-any-query.kata");
+
+    const project = try TmpProject.init();
+    defer project.deinit();
+    var terminal: TestEnv = .init("");
+    defer terminal.deinit();
+    const target = try project.path("missing.ts");
+
+    try std.testing.expectError(error.InternalReported, execute(terminal.env(), .{
+        .text = as_any_query,
+        .target = target,
+        .lang = "ts",
+    }));
+    try std.testing.expectEqualStrings("query: FileNotFound\n", terminal.err.written());
+    try std.testing.expectEqualStrings("", terminal.out.written());
+}
+
+test "query: invalid query text is usage" {
+    const TestEnv = @import("../tests/cli/env.zig").TestEnv;
+
+    var terminal: TestEnv = .init("");
+    defer terminal.deinit();
+    const outcome = execute(terminal.env(), .{
+        .text =
+        \\rule query {
+        \\  lang ts
+        \\  match nonexistent_node @match
+        \\  emit @match { message "x" }
+        \\}
+        ,
+        .target = ".",
+        .lang = "ts",
+    });
+
+    try std.testing.expectError(error.UsageReported, outcome);
+    try std.testing.expectEqualStrings("kata: rule ts/query: node kind or field is invalid for the grammar\n", terminal.err.written());
+}

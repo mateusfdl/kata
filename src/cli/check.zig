@@ -73,3 +73,22 @@ fn cacheHandle(env: Env, ctx: *const sources.context.Context) !?fs.clean_file_ca
 
     return .{ .dir = dir, .rules_hash = ctx.rules_hash };
 }
+
+test "check: grammar defaults to the current directory, pretty output, and no fix" {
+    try std.testing.expectEqualDeep(command.Result{ .ok = .{} }, command.parse(&.{}));
+}
+
+test "check: grammar maps every flag to its option" {
+    try std.testing.expectEqualDeep(
+        command.Result{ .ok = .{ .target = "src/", .format = .sarif, .baseline = "main", .fix = .unsafe } },
+        command.parse(&.{ "--baseline", "main", "src/", "--sarif", "--fix-unsafe" }),
+    );
+    try std.testing.expectEqualDeep(
+        command.Result{ .ok = .{ .format = .json, .baseline = "HEAD~1", .fix = .safe } },
+        command.parse(&.{ "--json", "--fix", "--baseline=HEAD~1" }),
+    );
+    try std.testing.expectEqualDeep(
+        command.Result{ .ok = .{ .format = .text } },
+        command.parse(&.{"--text"}),
+    );
+}

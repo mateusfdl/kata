@@ -63,3 +63,91 @@ fn renderTemplate(arena: std.mem.Allocator, lang: language.Name, id: []const u8)
         \\
     , .{ id, lang.toString() });
 }
+
+test "new-rule: writes the kata template under the user rules dir" {
+    const Home = @import("../tests/cli/home.zig").Home;
+
+    const rule_path = "kata/rules/ts/no-throw-literal.kata";
+
+    var home = try Home.init();
+    defer home.deinit();
+
+    const outcome = execute(home.cli.env(), .{ .lang = "ts", .id = "no-throw-literal" });
+
+    try std.testing.expectEqual(Exit.clean, try outcome);
+    try std.testing.expectEqualStrings(
+        \\rule no-throw-literal {
+        \\  lang ts
+        \\  match identifier @match
+        \\  emit @match { message "TODO: explain why this is bad" }
+        \\}
+        \\
+    , try home.read(rule_path));
+
+    const expected = try std.fmt.allocPrint(
+        home.cli.arena.allocator(),
+        "{s}/{s}\nadd 'no-throw-literal:' under 'rules: ts:' in rules.yaml to activate it\n",
+        .{ home.cli.environ.get("XDG_CONFIG_HOME").?, rule_path },
+    );
+    try std.testing.expectEqualStrings(expected, home.cli.out.written());
+}
+
+test "new-rule: refuses to overwrite an existing rule" {
+    const Home = @import("../tests/cli/home.zig").Home;
+
+    const rule_path = "kata/rules/ts/no-throw-literal.kata";
+
+    var home = try Home.init();
+    defer home.deinit();
+
+    try home.tmp.dir.createDirPath(std.testing.io, "kata/rules/ts");
+    try home.tmp.dir.writeFile(std.testing.io, .{ .sub_path = rule_path, .data = "original\n" });
+
+    const outcome = execute(home.cli.env(), .{ .lang = "ts", .id = "no-throw-literal" });
+
+    try std.testing.expectError(error.UsageReported, outcome);
+    const expected = try std.fmt.allocPrint(
+        home.cli.arena.allocator(),
+        "path already exists: {s}/{s}\n",
+        .{ home.cli.environ.get("XDG_CONFIG_HOME").?, rule_path },
+    );
+    try std.testing.expectEqualStrings(expected, home.cli.err.written());
+    try std.testing.expectEqualStrings("original\n", try home.read(rule_path));
+}
+
+test "new-rule: rejects unknown languages without writing a file" {
+    const Home = @import("../tests/cli/home.zig").Home;
+
+    var home = try Home.init();
+    defer home.deinit();
+
+    const outcome = execute(home.cli.env(), .{ .lang = "rust", .id = "no-unsafe" });
+
+    try std.testing.expectError(error.UsageReported, outcome);
+    try std.testing.expectEqualStrings("unknown language: \"rust\" (expected ts, tsx, go, or zig)\n", home.cli.err.written());
+    try std.testing.expectError(error.FileNotFound, home.tmp.dir.openDir(std.testing.io, "kata", .{}));
+}
+
+test "new-rule: rejects invalid rule ids" {
+    const Home = @import("../tests/cli/home.zig").Home;
+
+    var home = try Home.init();
+    defer home.deinit();
+
+    const outcome = execute(home.cli.env(), .{ .lang = "ts", .id = "no.dots" });
+
+    try std.testing.expectError(error.UsageReported, outcome);
+    try std.testing.expectEqualStrings("invalid rule id: \"no.dots\" (must match [A-Za-z0-9_-]+)\n", home.cli.err.written());
+}
+
+test "new-rule: fails clearly when no user rules dir is resolvable" {
+    const TestEnv = @import("../tests/cli/env.zig").TestEnv;
+
+    var terminal: TestEnv = .init("");
+    defer terminal.deinit();
+
+    const outcome = execute(terminal.env(), .{ .lang = "ts", .id = "no-foo" });
+
+    try std.testing.expectError(error.UsageReported, outcome);
+    try std.testing.expectEqualStrings("cannot resolve user rules directory: set XDG_CONFIG_HOME or HOME\n", terminal.err.written());
+}

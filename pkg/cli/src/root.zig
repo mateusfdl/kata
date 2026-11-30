@@ -4,6 +4,6 @@ pub const flagLabel = @import("flag_spec.zig").label;
 pub const usageError = @import("app.zig").usageError;
 
 test {
-    _ = @import("app_test.zig");
-    _ = @import("args_test.zig");
+    _ = @import("app.zig");
+    _ = @import("args.zig");
 }

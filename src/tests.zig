@@ -2,6 +2,7 @@ const std = @import("std");
 
 test {
     std.testing.refAllDecls(@This());
+    std.testing.refAllDecls(@import("cli.zig"));
     std.testing.refAllDecls(@import("fs.zig"));
     std.testing.refAllDecls(@import("reports.zig"));
     std.testing.refAllDecls(@import("server.zig"));
@@ -18,16 +19,10 @@ comptime {
     _ = @import("engine/facts_test.zig");
     _ = @import("engine/project_rule_test.zig");
     _ = @import("engine/fact_rule_test.zig");
-    _ = @import("cli/check_test.zig");
-    _ = @import("cli/query_test.zig");
-    _ = @import("cli_test.zig");
-    _ = @import("cli/annotations_test.zig");
-    _ = @import("cli/per_rule_output_limit_test.zig");
-    _ = @import("cli/daemon_test.zig");
-    _ = @import("cli/lint_stdin_test.zig");
+    _ = @import("cli/app_e2e_test.zig");
+    _ = @import("cli/query_e2e_test.zig");
+    _ = @import("cli/test_rules_e2e_test.zig");
     _ = @import("server/daemon_e2e_test.zig");
     _ = @import("sources/context_e2e_test.zig");
     _ = @import("git/ignore_parity_test.zig");
-    _ = @import("cli/new_rule_test.zig");
-    _ = @import("cli/test_rules_test.zig");
 }

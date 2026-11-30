@@ -1,0 +1,5 @@
+rule no-debugger {
+  lang ts
+  match debugger_statement @match
+  emit @match { message "debugger is not allowed" }
+}

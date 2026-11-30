@@ -1,0 +1,7 @@
+usage: tool  (same as tool build)
+usage: tool build [path] [--json|--text]
+usage: tool fetch <url> --token <secret>
+usage: tool [--lang <name>] < source
+usage: tool < source  (guess the language)
+usage: tool --version
+usage: tool --help

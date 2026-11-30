@@ -59,7 +59,7 @@ test "daemon: an indexed project keeps its root policy for files in nested proje
     const std = @import("std");
     const lint = @import("engine");
     const LintSetup = @import("../cli/lint_setup.zig").LintSetup;
-    const TestEnv = @import("../cli/test_env.zig").TestEnv;
+    const TestEnv = @import("../tests/cli/env.zig").TestEnv;
     const sendRequest = @import("../tests/server/connection.zig").sendRequest;
     const fixtures = @import("../tests/server/utils.zig");
     const protocol = @import("protocol.zig");
@@ -102,7 +102,7 @@ test "daemon: reloading an indexed root replaces its YAML project rules with its
     const std = @import("std");
     const lint = @import("engine");
     const LintSetup = @import("../cli/lint_setup.zig").LintSetup;
-    const TestEnv = @import("../cli/test_env.zig").TestEnv;
+    const TestEnv = @import("../tests/cli/env.zig").TestEnv;
     const sendRequest = @import("../tests/server/connection.zig").sendRequest;
     const fixtures = @import("../tests/server/utils.zig");
     const protocol = @import("protocol.zig");

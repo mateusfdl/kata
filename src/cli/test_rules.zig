@@ -105,3 +105,15 @@ const Run = struct {
         try run.failures.add("{s} {s} [{s}]", .{ fixture.path, defect, try std.mem.join(arena, ", ", result.rule_ids) });
     }
 };
+
+test "test rules: missing rules dir is invalid" {
+    const TestEnv = @import("../tests/cli/env.zig").TestEnv;
+
+    var terminal: TestEnv = .init("");
+    defer terminal.deinit();
+
+    const outcome = execute(terminal.env(), .{ .rules_dir = "no-such-dir" });
+
+    try std.testing.expectError(error.InternalReported, outcome);
+    try std.testing.expectEqualStrings("kata test: cannot load rules from \"no-such-dir\": RulesDirMissing\n", terminal.err.written());
+}

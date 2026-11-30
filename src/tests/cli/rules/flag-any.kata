@@ -1,0 +1,8 @@
+rule flag-any {
+  lang ts, tsx
+  match as_expression @match {
+    child: predefined_type @t
+  }
+  where { text(@t) == "any" }
+  emit @match { message "as any is not allowed" }
+}

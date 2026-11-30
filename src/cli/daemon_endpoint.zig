@@ -32,3 +32,34 @@ pub fn autostart(env: Env) void {
     const self_path = fs.process.selfPath(env.io, &buf) catch return;
     fs.process.spawnDetached(env.io, &.{ self_path, command });
 }
+
+test "daemon: the socket path carries the version and the binary mtime" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+
+    const path = try stampedSocketPath(arena.allocator(), "/run/user/1000", 42);
+    const expected = try std.fmt.allocPrint(arena.allocator(), "/run/user/1000/kata-{s}-42.sock", .{build_options.version});
+
+    try std.testing.expectEqualStrings(expected, path);
+}
+
+test "daemon: the socket path falls back to /tmp without a runtime dir" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+
+    const path = try stampedSocketPath(arena.allocator(), null, 42);
+    const expected = try std.fmt.allocPrint(arena.allocator(), "/tmp/kata-{s}-42.sock", .{build_options.version});
+
+    try std.testing.expectEqualStrings(expected, path);
+}
+
+test "daemon: KATA_SOCKET overrides the stamped socket path" {
+    const TestEnv = @import("../tests/cli/env.zig").TestEnv;
+
+    var terminal: TestEnv = .init("");
+    defer terminal.deinit();
+    try terminal.environ.put("KATA_SOCKET", "/custom/kata.sock");
+    try terminal.environ.put("XDG_RUNTIME_DIR", "/run/user/1000");
+
+    try std.testing.expectEqualStrings("/custom/kata.sock", try socketPath(terminal.env()));
+}

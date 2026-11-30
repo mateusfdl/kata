@@ -149,3 +149,94 @@ fn targets(comptime entries: anytype, comptime field_name: []const u8) bool {
 
     return false;
 }
+
+test "grammar: fields that no argument sets keep their defaults" {
+    const expectParse = @import("tests/grammar.zig").expectParse;
+
+    try expectParse(.{ .ok = .{ .text = "rule" } }, &.{"rule"});
+}
+
+test "grammar: positionals fill their fields in order" {
+    const expectParse = @import("tests/grammar.zig").expectParse;
+
+    try expectParse(.{ .ok = .{ .text = "rule", .target = "src" } }, &.{ "rule", "src" });
+}
+
+test "grammar: a value flag takes the next argument" {
+    const expectParse = @import("tests/grammar.zig").expectParse;
+
+    try expectParse(.{ .ok = .{ .text = "rule", .lang = "ts" } }, &.{ "--lang", "ts", "rule" });
+}
+
+test "grammar: a value flag takes the text after '='" {
+    const expectParse = @import("tests/grammar.zig").expectParse;
+
+    try expectParse(.{ .ok = .{ .text = "rule", .lang = "ts" } }, &.{ "rule", "--lang=ts" });
+}
+
+test "grammar: '--flag=' yields an empty value" {
+    const expectParse = @import("tests/grammar.zig").expectParse;
+
+    try expectParse(.{ .ok = .{ .text = "rule", .lang = "" } }, &.{ "rule", "--lang=" });
+}
+
+test "grammar: '--flag=' accepts a value that begins with '--'" {
+    const expectParse = @import("tests/grammar.zig").expectParse;
+
+    try expectParse(.{ .ok = .{ .text = "rule", .lang = "--json" } }, &.{ "rule", "--lang=--json" });
+}
+
+test "grammar: a constant flag assigns its value" {
+    const expectParse = @import("tests/grammar.zig").expectParse;
+
+    try expectParse(.{ .ok = .{ .text = "rule", .format = .json } }, &.{ "rule", "--json" });
+}
+
+test "grammar: the last flag that targets a field wins" {
+    const expectParse = @import("tests/grammar.zig").expectParse;
+
+    try expectParse(.{ .ok = .{ .text = "rule", .format = .text } }, &.{ "--json", "rule", "--text" });
+    try expectParse(.{ .ok = .{ .text = "rule", .format = .json } }, &.{ "--text", "rule", "--json" });
+}
+
+test "grammar: a value flag at the end has no value" {
+    const expectParse = @import("tests/grammar.zig").expectParse;
+
+    try expectParse(.{ .invalid = .{ .missing_value = "--lang" } }, &.{ "rule", "--lang" });
+}
+
+test "grammar: a value flag does not take another flag as its value" {
+    const expectParse = @import("tests/grammar.zig").expectParse;
+
+    try expectParse(.{ .invalid = .{ .missing_value = "--lang" } }, &.{ "rule", "--lang", "--json" });
+}
+
+test "grammar: an unknown flag is unexpected" {
+    const expectParse = @import("tests/grammar.zig").expectParse;
+
+    try expectParse(.{ .invalid = .{ .unexpected = "--format" } }, &.{ "rule", "--format", "json" });
+}
+
+test "grammar: a constant flag refuses a value" {
+    const expectParse = @import("tests/grammar.zig").expectParse;
+
+    try expectParse(.{ .invalid = .{ .unexpected = "--json=yes" } }, &.{ "rule", "--json=yes" });
+}
+
+test "grammar: a positional beyond the declared ones is unexpected" {
+    const expectParse = @import("tests/grammar.zig").expectParse;
+
+    try expectParse(.{ .invalid = .{ .unexpected = "extra" } }, &.{ "rule", "src", "extra" });
+}
+
+test "grammar: a positional without a default is required" {
+    const expectParse = @import("tests/grammar.zig").expectParse;
+
+    try expectParse(.{ .invalid = .missing_positional }, &.{"--json"});
+}
+
+test "grammar: the first invalid argument is the one reported" {
+    const expectParse = @import("tests/grammar.zig").expectParse;
+
+    try expectParse(.{ .invalid = .{ .unexpected = "extra" } }, &.{ "rule", "src", "extra", "--bogus", "--lang" });
+}

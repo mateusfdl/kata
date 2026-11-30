@@ -83,3 +83,25 @@ pub const PerRuleOutputLimit = struct {
         return std.mem.order(u8, a.rule_id, b.rule_id) == .lt;
     }
 };
+
+test "per-rule output limit: repeated batches count each affected path once" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    var run: PerRuleOutputLimit = .{ .gpa = std.testing.allocator };
+    defer run.deinit();
+    const diagnostic: Diagnostic = .{
+        .rule_id = "rule",
+        .language = "ts",
+        .message = "finding",
+        .range = .{ .start = .{ .line = 0, .column = 0 }, .end = .{ .line = 0, .column = 1 } },
+    };
+    const initial: [per_rule]Diagnostic = @splat(diagnostic);
+    try std.testing.expectEqualDeep(&initial, try run.filterFile(arena.allocator(), "a.ts", &initial));
+    for ([_][]const u8{ "a.ts", "a.ts", "b.ts", "a.ts" }) |path| {
+        try std.testing.expectEqualDeep(@as([]const Diagnostic, &.{}), try run.filterFile(arena.allocator(), path, &.{diagnostic}));
+    }
+    try std.testing.expectEqualDeep(
+        @as([]const reports.RuleOverflow, &.{.{ .rule_id = "rule", .suppressed = 4, .files = 2 }}),
+        try run.overflow(arena.allocator()),
+    );
+}

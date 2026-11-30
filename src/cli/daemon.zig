@@ -80,3 +80,15 @@ fn indexProject(env: Env, ctx: *sources.context.Context, root: []const u8) !lint
 
     return project;
 }
+
+test "daemon: grammar accepts both forms of --root" {
+    try std.testing.expectEqualDeep(
+        command.Result{ .ok = .{ .root = "src" } },
+        command.parse(&.{ "--root", "src" }),
+    );
+    try std.testing.expectEqualDeep(
+        command.Result{ .ok = .{ .root = "src" } },
+        command.parse(&.{"--root=src"}),
+    );
+    try std.testing.expectEqualDeep(command.Result{ .ok = .{} }, command.parse(&.{}));
+}
