@@ -45,3 +45,73 @@ pub fn request(
 
     return resp;
 }
+
+test "client: exchange sends the request frame and decodes the reply" {
+    const frame = @import("../tests/server/connection.zig").frame;
+
+    const request_body = "{\"shutdown\":false,\"language\":\"ts\",\"filename\":\"a.ts\",\"source\":\"const x = 1;\"}";
+
+    const gpa = std.testing.allocator;
+    var arena = std.heap.ArenaAllocator.init(gpa);
+    defer arena.deinit();
+
+    const reply = try frame(gpa, protocol.Response{
+        .status = .ok,
+        .report = .{ .language = "ts", .diagnostics = &.{}, .clean = true },
+    });
+    defer gpa.free(reply);
+
+    var reader: std.Io.Reader = .fixed(reply);
+    var sent: std.Io.Writer.Allocating = .init(gpa);
+    defer sent.deinit();
+
+    const resp = try exchange(arena.allocator(), &reader, &sent.writer, .{
+        .language = "ts",
+        .filename = "a.ts",
+        .source = "const x = 1;",
+    });
+
+    try std.testing.expectEqual(protocol.Status.ok, resp.status);
+    try std.testing.expectEqualStrings("ts", resp.report.?.language);
+    try std.testing.expect(resp.report.?.clean);
+    try std.testing.expectEqual(@as(usize, 0), resp.report.?.diagnostics.len);
+    try std.testing.expectEqualStrings(
+        std.fmt.comptimePrint("Content-Length: {d}\r\n\r\n{s}", .{ request_body.len, request_body }),
+        sent.written(),
+    );
+}
+
+test "client: exchange fails on a truncated reply" {
+    const gpa = std.testing.allocator;
+    var arena = std.heap.ArenaAllocator.init(gpa);
+    defer arena.deinit();
+
+    var reader: std.Io.Reader = .fixed("Content-Length: 99\r\n\r\n{}");
+    var sent: std.Io.Writer.Allocating = .init(gpa);
+    defer sent.deinit();
+
+    try std.testing.expectError(error.EndOfStream, exchange(arena.allocator(), &reader, &sent.writer, .{
+        .language = "ts",
+        .source = "x",
+    }));
+}
+
+test "client: request returns null when no daemon listens" {
+    const TmpProject = @import("../tests/fs/utils.zig").TmpProject;
+
+    const gpa = std.testing.allocator;
+    var arena = std.heap.ArenaAllocator.init(gpa);
+    defer arena.deinit();
+
+    const project = try TmpProject.init();
+    defer project.deinit();
+
+    const socket_path = try project.path("absent.sock");
+
+    const resp = request(std.testing.io, arena.allocator(), socket_path, .{
+        .language = "ts",
+        .source = "const x = 1;",
+    });
+
+    try std.testing.expectEqual(@as(?protocol.Response, null), resp);
+}

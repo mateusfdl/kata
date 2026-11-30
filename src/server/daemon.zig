@@ -207,3 +207,250 @@ fn reply(
         .message = message,
     };
 }
+
+test "daemon: clean source replies ok with an empty report" {
+    const fixtures = @import("../tests/server/utils.zig");
+
+    const gpa = std.testing.allocator;
+    var arena = std.heap.ArenaAllocator.init(gpa);
+    defer arena.deinit();
+    const fixture = try fixtures.newFixture(gpa);
+    defer fixture.deinit();
+
+    const resp = handle(fixtures.context(fixture), arena.allocator(), .{
+        .language = "ts",
+        .source = "const x: string = \"ok\";",
+    });
+
+    try std.testing.expectEqual(protocol.Status.ok, resp.status);
+    try std.testing.expectEqual(@as(?[]const u8, null), resp.message);
+    const report = resp.report.?;
+    try std.testing.expectEqualStrings("ts", report.language);
+    try std.testing.expect(report.clean);
+    try std.testing.expectEqual(@as(usize, 0), report.diagnostics.len);
+}
+
+test "daemon: violation replies ok with a populated report" {
+    const fixtures = @import("../tests/server/utils.zig");
+
+    const gpa = std.testing.allocator;
+    var arena = std.heap.ArenaAllocator.init(gpa);
+    defer arena.deinit();
+    const fixture = try fixtures.newFixture(gpa);
+    defer fixture.deinit();
+
+    const resp = handle(fixtures.context(fixture), arena.allocator(), .{
+        .language = "ts",
+        .source = "const x = (foo[0] as any).bar;",
+    });
+
+    try std.testing.expectEqual(protocol.Status.ok, resp.status);
+    const report = resp.report.?;
+    try std.testing.expectEqualStrings("ts", report.language);
+    try std.testing.expect(!report.clean);
+    try std.testing.expectEqual(@as(usize, 1), report.diagnostics.len);
+
+    const d = report.diagnostics[0];
+    try std.testing.expectEqualStrings("no-as-any", d.rule_id);
+    try std.testing.expectEqualStrings("ts", d.language);
+    try std.testing.expectEqualStrings("as any is not allowed", d.message);
+    try std.testing.expectEqual(@as(u32, 0), d.range.start.line);
+    try std.testing.expectEqual(@as(u32, 11), d.range.start.column);
+    try std.testing.expectEqual(@as(u32, 0), d.range.end.line);
+    try std.testing.expectEqual(@as(u32, 24), d.range.end.column);
+    try std.testing.expectEqualStrings("f8442f8df97b699227020f1ca99a3d34007e51a6f4a3934089158471a8f2963b", d.fingerprint);
+}
+
+test "daemon: a missing source replies fail" {
+    const fixtures = @import("../tests/server/utils.zig");
+
+    const gpa = std.testing.allocator;
+    var arena = std.heap.ArenaAllocator.init(gpa);
+    defer arena.deinit();
+    const fixture = try fixtures.newFixture(gpa);
+    defer fixture.deinit();
+
+    const resp = handle(fixtures.context(fixture), arena.allocator(), .{
+        .language = "ts",
+    });
+
+    try std.testing.expectEqual(protocol.Status.fail, resp.status);
+    try std.testing.expectEqualStrings("missing source", resp.message.?);
+}
+
+test "daemon: an unsupported language replies fail" {
+    const fixtures = @import("../tests/server/utils.zig");
+
+    const gpa = std.testing.allocator;
+    var arena = std.heap.ArenaAllocator.init(gpa);
+    defer arena.deinit();
+    const fixture = try fixtures.newFixture(gpa);
+    defer fixture.deinit();
+
+    const resp = handle(fixtures.context(fixture), arena.allocator(), .{
+        .language = "python",
+        .source = "print('hi')",
+    });
+
+    try std.testing.expectEqual(protocol.Status.fail, resp.status);
+    try std.testing.expectEqualStrings("unsupported language", resp.message.?);
+}
+
+test "daemon: processConnection frames a lint response and keeps serving" {
+    const frame = @import("../tests/server/connection.zig").frame;
+    const fixtures = @import("../tests/server/utils.zig");
+
+    const gpa = std.testing.allocator;
+    const fixture = try fixtures.newFixture(gpa);
+    defer fixture.deinit();
+
+    const request_bytes = try frame(gpa, protocol.Request{
+        .language = "ts",
+        .source = "const x = (foo[0] as any).bar;",
+    });
+    defer gpa.free(request_bytes);
+
+    var reader: std.Io.Reader = .fixed(request_bytes);
+    var response_buf: std.Io.Writer.Allocating = .init(gpa);
+    defer response_buf.deinit();
+
+    const stop = processConnection(gpa, fixtures.context(fixture), &reader, &response_buf.writer);
+    try std.testing.expect(!stop);
+
+    var response_reader: std.Io.Reader = .fixed(response_buf.written());
+    const parsed = try protocol.decode(protocol.Response, gpa, &response_reader);
+    defer parsed.deinit();
+
+    try std.testing.expectEqual(protocol.Status.ok, parsed.value.status);
+    const report = parsed.value.report.?;
+    try std.testing.expectEqualStrings("ts", report.language);
+    try std.testing.expect(!report.clean);
+    try std.testing.expectEqual(@as(usize, 1), report.diagnostics.len);
+    try std.testing.expectEqualStrings("as any is not allowed", report.diagnostics[0].message);
+}
+
+test "daemon: processConnection stops on a shutdown request" {
+    const frame = @import("../tests/server/connection.zig").frame;
+    const fixtures = @import("../tests/server/utils.zig");
+
+    const gpa = std.testing.allocator;
+    const fixture = try fixtures.newFixture(gpa);
+    defer fixture.deinit();
+
+    const request_bytes = try frame(gpa, protocol.Request{
+        .shutdown = true,
+    });
+    defer gpa.free(request_bytes);
+
+    var reader: std.Io.Reader = .fixed(request_bytes);
+    var response_buf: std.Io.Writer.Allocating = .init(gpa);
+    defer response_buf.deinit();
+
+    const stop = processConnection(gpa, fixtures.context(fixture), &reader, &response_buf.writer);
+    try std.testing.expect(stop);
+
+    var response_reader: std.Io.Reader = .fixed(response_buf.written());
+    const parsed = try protocol.decode(protocol.Response, gpa, &response_reader);
+    defer parsed.deinit();
+
+    try std.testing.expectEqual(protocol.Status.ok, parsed.value.status);
+    try std.testing.expect(parsed.value.report == null);
+    try std.testing.expectEqualStrings("shutting down", parsed.value.message.?);
+}
+
+test "daemon: processConnection replies fail on a malformed frame" {
+    const fixtures = @import("../tests/server/utils.zig");
+
+    const gpa = std.testing.allocator;
+    const fixture = try fixtures.newFixture(gpa);
+    defer fixture.deinit();
+
+    var reader: std.Io.Reader = .fixed("Content-Length: 9\r\n\r\n{not json");
+    var response_buf: std.Io.Writer.Allocating = .init(gpa);
+    defer response_buf.deinit();
+
+    const stop = processConnection(gpa, fixtures.context(fixture), &reader, &response_buf.writer);
+    try std.testing.expect(!stop);
+
+    var response_reader: std.Io.Reader = .fixed(response_buf.written());
+    const parsed = try protocol.decode(protocol.Response, gpa, &response_reader);
+    defer parsed.deinit();
+
+    try std.testing.expectEqual(protocol.Status.fail, parsed.value.status);
+    try std.testing.expectEqualStrings("malformed request", parsed.value.message.?);
+}
+
+test "daemon: indexing keeps source paths and skips ignored files and rule fixtures" {
+    const test_fixture = @import("../test_fixture.zig");
+    const fixtures = @import("../tests/server/utils.zig");
+
+    const gpa = std.testing.allocator;
+    const io = std.testing.io;
+    const project = try test_fixture.TmpProject.init();
+    defer project.deinit();
+    const dir = project.tmp.dir;
+
+    try dir.createDirPath(io, ".git");
+    try dir.createDirPath(io, "rules/ts/tests");
+    try dir.writeFile(io, .{ .sub_path = ".gitignore", .data = "generated.ts\n" });
+    try dir.writeFile(io, .{ .sub_path = "rules/ts/example.kata", .data = test_fixture.kata_ident });
+    for ([_][]const u8{ "first.ts", "second.ts", "generated.ts", "rules/ts/tests/example.ts" }) |path| {
+        try dir.writeFile(io, .{ .sub_path = path, .data = "export const x = 1;" });
+    }
+
+    const fixture = try fixtures.newFixture(gpa);
+    defer fixture.deinit();
+    var index = try fixtures.repositoryProject(gpa, &fixture.engine);
+    defer index.deinit();
+    try buildIndex(io, gpa, project.root, &index);
+
+    try std.testing.expectEqual(true, index.remove(try project.path("first.ts")));
+    try std.testing.expectEqual(true, index.remove(try project.path("second.ts")));
+    try std.testing.expectEqual(false, index.remove(try project.path("generated.ts")));
+    try std.testing.expectEqual(false, index.remove(try project.path("rules/ts/tests/example.ts")));
+}
+
+test "daemon: language is inferred from the filename" {
+    const fixtures = @import("../tests/server/utils.zig");
+
+    const gpa = std.testing.allocator;
+    var arena = std.heap.ArenaAllocator.init(gpa);
+    defer arena.deinit();
+    const fixture = try fixtures.newFixture(gpa);
+    defer fixture.deinit();
+
+    const resp = handle(fixtures.context(fixture), arena.allocator(), .{
+        .filename = "/tmp/component.tsx",
+        .source = "const C = () => <div>{(props as any).label}</div>;",
+    });
+
+    try std.testing.expectEqual(protocol.Status.ok, resp.status);
+    try std.testing.expectEqualStrings("tsx", resp.report.?.language);
+    try std.testing.expectEqual(@as(usize, 1), resp.report.?.diagnostics.len);
+}
+
+test "daemon: sweep unlinks dead kata sockets and spares everything else" {
+    const TmpProject = @import("../tests/fs/utils.zig").TmpProject;
+
+    const gpa = std.testing.allocator;
+    const io = std.testing.io;
+
+    const project = try TmpProject.init();
+    defer project.deinit();
+
+    try project.tmp.dir.writeFile(io, .{ .sub_path = "kata-0.0.1-1.sock", .data = "" });
+    try project.tmp.dir.writeFile(io, .{ .sub_path = "kata.sock", .data = "" });
+    try project.tmp.dir.writeFile(io, .{ .sub_path = "kata-current.sock", .data = "" });
+    try project.tmp.dir.writeFile(io, .{ .sub_path = "other.sock", .data = "" });
+    try project.tmp.dir.writeFile(io, .{ .sub_path = "kata-notes.txt", .data = "" });
+
+    const socket_path = try project.path("kata-current.sock");
+
+    sweepStaleSockets(io, gpa, socket_path);
+
+    try std.testing.expectError(error.FileNotFound, project.tmp.dir.statFile(io, "kata-0.0.1-1.sock", .{}));
+    try std.testing.expectError(error.FileNotFound, project.tmp.dir.statFile(io, "kata.sock", .{}));
+    _ = try project.tmp.dir.statFile(io, "kata-current.sock", .{});
+    _ = try project.tmp.dir.statFile(io, "other.sock", .{});
+    _ = try project.tmp.dir.statFile(io, "kata-notes.txt", .{});
+}

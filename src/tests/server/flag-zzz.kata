@@ -1,0 +1,6 @@
+rule flag-zzz {
+  lang ts
+  match identifier @match
+  where { text(@match) == "zzz" }
+  emit @match { message "zzz is banned here" }
+}
