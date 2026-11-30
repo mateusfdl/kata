@@ -1,0 +1,10 @@
+rule no-console {
+  lang ts
+  match call_expression @match {
+    function: member_expression {
+      object: identifier @receiver
+    }
+  }
+  where { text(@receiver) == "console" }
+  emit @match { message "console is not allowed" }
+}

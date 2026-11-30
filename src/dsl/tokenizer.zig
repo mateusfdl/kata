@@ -277,6 +277,7 @@ test "tokenizer: tokenizes a representative rule" {
     ;
 
     const kinds = try collectKinds(arena.allocator(), source);
+
     try std.testing.expectEqualSlices(TokenKind, &.{
         .symbol,      .symbol,      .left_brace,
         .symbol,      .symbol,      .comma,
@@ -301,6 +302,7 @@ test "tokenizer: tracks one-based line and column ranges" {
     var t = Tokenizer.init("\n  match @node", &diag);
 
     const symbol = try t.next();
+
     try std.testing.expectEqual(TokenKind.symbol, symbol.kind);
     try std.testing.expectEqual(@as(u32, 2), symbol.range.start.line);
     try std.testing.expectEqual(@as(u32, 3), symbol.range.start.column);
@@ -308,6 +310,7 @@ test "tokenizer: tracks one-based line and column ranges" {
     try std.testing.expectEqual(@as(u32, 8), symbol.range.end.column);
 
     const capture = try t.next();
+
     try std.testing.expectEqual(TokenKind.capture, capture.kind);
     try std.testing.expectEqual(@as(u32, 2), capture.range.start.line);
     try std.testing.expectEqual(@as(u32, 9), capture.range.start.column);
@@ -372,6 +375,7 @@ test "tokenizer: rejects invalid string escapes" {
     var t = Tokenizer.init("message \"bad\\x\"", &diag);
 
     _ = try t.next();
+
     try std.testing.expectError(error.InvalidStringEscape, t.next());
     try std.testing.expectEqual(@as(u32, 1), diag.line);
     try std.testing.expectEqual(@as(u32, 14), diag.column);
@@ -382,6 +386,7 @@ test "tokenizer: rejects unclosed strings" {
     var t = Tokenizer.init("message \"bad", &diag);
 
     _ = try t.next();
+
     try std.testing.expectError(error.UnclosedString, t.next());
     try std.testing.expectEqual(@as(u32, 1), diag.line);
     try std.testing.expectEqual(@as(u32, 9), diag.column);
@@ -393,6 +398,7 @@ test "tokenizer: rejects comments as invalid characters" {
 
     _ = try t.next();
     _ = try t.next();
+
     try std.testing.expectError(error.InvalidCharacter, t.next());
     try std.testing.expectEqual(@as(u32, 1), diag.line);
     try std.testing.expectEqual(@as(u32, 8), diag.column);
@@ -406,11 +412,13 @@ test "tokenizer: rejects incomplete captures and operators" {
 
     var diag_fragment: Diagnostic = .{};
     var fragment = Tokenizer.init("$", &diag_fragment);
+
     try std.testing.expectError(error.InvalidFragment, fragment.next());
     try std.testing.expectEqual(@as(u32, 1), diag_fragment.column);
 
     var diag_amp: Diagnostic = .{};
     var amp = Tokenizer.init("&", &diag_amp);
+
     try std.testing.expectError(error.InvalidOperator, amp.next());
     try std.testing.expectEqual(@as(u32, 1), diag_amp.column);
 }

@@ -220,3 +220,21 @@ pub fn visitFacts(file: *const facts.FileFacts, kind: FactKind, sink: anytype) s
 
     return .continue_scan;
 }
+
+test "fact rule: fact kinds expose the exact field matrix" {
+    const expected = [5][8]bool{
+        .{ true, false, false, false, false, false, true, true },
+        .{ true, true, false, false, false, false, true, true },
+        .{ true, false, true, false, false, false, true, true },
+        .{ false, true, false, true, true, false, true, true },
+        .{ true, false, false, false, false, true, true, true },
+    };
+
+    inline for (std.meta.fields(FactKind)) |kind_field| {
+        const kind: FactKind = @enumFromInt(kind_field.value);
+        inline for (std.meta.fields(Field)) |field_field| {
+            const field: Field = @enumFromInt(field_field.value);
+            try std.testing.expectEqual(expected[kind_field.value][field_field.value], factHasField(kind, field));
+        }
+    }
+}

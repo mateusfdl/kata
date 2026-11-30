@@ -174,11 +174,12 @@ pub fn build(b: *std.Build) void {
     test_bin_step.dependOn(&b.addInstallArtifact(git_unit_tests, .{}).step);
 
     const engine_test_module = b.createModule(.{
-        .root_source_file = b.path("src/engine/tests.zig"),
+        .root_source_file = b.path("src/engine_tests.zig"),
         .target = target,
         .optimize = optimize,
         .link_libc = true,
     });
+    engine_test_module.addImport("engine-test", engine_test_module);
     wireEngineModule(engine_test_module, shared_module, path_module, tree_sitter_module, mvzr_module, node_kinds_module, grammar_libs);
     const engine_unit_tests = b.addTest(.{
         .name = "engine-test",

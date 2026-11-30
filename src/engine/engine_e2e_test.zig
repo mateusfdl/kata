@@ -1,192 +1,37 @@
-const std = @import("std");
-const diagnostic = @import("engine").diagnostic;
-const family = @import("engine").family;
-const language = @import("engine").language;
-const test_fixture = @import("../test_fixture.zig");
+test "Table.build indexes a dsl compiled rule under its head kind" {
+    const std = @import("std");
+    const dsl = @import("dsl");
+    const dispatch = @import("engine").dispatch;
+    const family = @import("engine").family;
+    const rule = @import("engine").rule;
+    const TableMemory = @import("shared").table_memory.TableMemory;
+    const test_fixture = @import("../test_fixture.zig");
 
-test "engine: family adapters classify enclosing context kinds" {
-    const Case = struct {
-        family: family.Family,
-        kind_name: []const u8,
-        context_kind: diagnostic.ContextKind,
-    };
-    const cases = [_]Case{
-        .{ .family = .ts_family, .kind_name = "function_declaration", .context_kind = .function },
-        .{ .family = .ts_family, .kind_name = "function_expression", .context_kind = .function },
-        .{ .family = .ts_family, .kind_name = "generator_function_declaration", .context_kind = .function },
-        .{ .family = .ts_family, .kind_name = "generator_function", .context_kind = .function },
-        .{ .family = .ts_family, .kind_name = "arrow_function", .context_kind = .function },
-        .{ .family = .ts_family, .kind_name = "method_definition", .context_kind = .method },
-        .{ .family = .ts_family, .kind_name = "class_declaration", .context_kind = .class },
-        .{ .family = .ts_family, .kind_name = "abstract_class_declaration", .context_kind = .class },
-        .{ .family = .ts_family, .kind_name = "interface_declaration", .context_kind = .class },
-        .{ .family = .ts_family, .kind_name = "internal_module", .context_kind = .namespace },
-        .{ .family = .ts_family, .kind_name = "module", .context_kind = .namespace },
-        .{ .family = .go, .kind_name = "function_declaration", .context_kind = .function },
-        .{ .family = .go, .kind_name = "method_declaration", .context_kind = .method },
-        .{ .family = .go, .kind_name = "type_declaration", .context_kind = .class },
-    };
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var memory = TableMemory.init(a, std.testing.allocator);
+    defer memory.deinit();
 
-    for (cases) |case| {
-        const adapter = family.of(case.family);
-        const kind_id = adapter.kindId(case.kind_name, true);
+    var diag: rule.Diagnostic = .{};
+    const raws = [_]rule.RawRule{.{ .id = "no-as-any", .source = test_fixture.no_as_any_rule }};
+    var compiled = (try dsl.engine_compiler.ruleCompiler().compileLang(std.testing.allocator, .ts, &raws, &diag)).?;
+    defer compiled.deinit();
 
-        try std.testing.expectEqual(case.context_kind, adapter.contextKind(kind_id).?);
-    }
+    const adapter = family.of(.ts_family);
+    const table = try dispatch.Table.buildWithMemory(&memory, compiled.patterns, adapter.kind_count);
+    const as_expression = adapter.kindId("as_expression", true);
 
-    for ([_]family.Family{ .ts_family, .go }) |family_name| {
-        const adapter = family.of(family_name);
-        const kind_id = adapter.kindId("if_statement", true);
-
-        try std.testing.expectEqual(@as(?diagnostic.ContextKind, null), adapter.contextKind(kind_id));
-    }
-}
-
-test "engine: family adapters expose the dense kind count" {
-    const node_kinds = @import("node_kinds");
-
-    try std.testing.expectEqual(node_kinds.ts_family.kind_count, family.of(.ts_family).kind_count);
-    try std.testing.expectEqual(node_kinds.go.kind_count, family.of(.go).kind_count);
-    try std.testing.expectEqual(
-        family.of(.ts_family).kindId("call_expression", true) < family.of(.ts_family).kind_count,
-        true,
-    );
-    try std.testing.expectEqual(
-        family.of(.go).kindId("call_expression", true) < family.of(.go).kind_count,
-        true,
-    );
-}
-
-const kata_no_as_any_rule =
-    \\rule no-as-any {
-    \\  lang ts, tsx
-    \\  match as_expression @match {
-    \\    child: predefined_type @t
-    \\  }
-    \\  where { text(@t) == "any" }
-    \\  emit @match { message "as any is not allowed" }
-    \\}
-    \\rule no-as-any {
-    \\  lang ts, tsx
-    \\  match as_expression @match {
-    \\    child: array_type {
-    \\      child: predefined_type @t
-    \\    }
-    \\  }
-    \\  where { text(@t) == "any" }
-    \\  emit @match { message "as any[] is not allowed" }
-    \\}
-;
-
-const blank_identifier_rule =
-    \\rule no-swallowed-errors {
-    \\  lang go
-    \\  match short_var_declaration @match {
-    \\    left: expression_list {
-    \\      child: identifier @blank
-    \\    }
-    \\  }
-    \\  where {
-    \\    text(@blank) == "_"
-    \\    position(@blank) == siblings(@blank)
-    \\  }
-    \\  emit @match { message "blank identifier discarding function return - errors must be handled explicitly" }
-    \\}
-;
-
-const go_no_console_rule =
-    \\rule no-console {
-    \\  lang go
-    \\  match call_expression @match {
-    \\    function: identifier @name
-    \\  }
-    \\  where { anyOf(text(@name), "print", "println") }
-    \\  emit @match { message "console output is not allowed - use proper instrumentation" }
-    \\}
-    \\rule no-console {
-    \\  lang go
-    \\  match call_expression @match {
-    \\    function: selector_expression {
-    \\      operand: identifier @pkg
-    \\      field: field_identifier @name
-    \\    }
-    \\  }
-    \\  where {
-    \\    anyOf(text(@pkg), "fmt", "log")
-    \\    anyOf(text(@name), "Print", "Printf", "Println")
-    \\  }
-    \\  emit @match { message "console output is not allowed - use proper instrumentation" }
-    \\}
-;
-
-const no_weak_assertions_rule =
-    \\rule no-weak-assertions {
-    \\  lang ts, tsx
-    \\  match call_expression @match {
-    \\    function: member_expression {
-    \\      object: call_expression {
-    \\        function: identifier @expect
-    \\      }
-    \\      property: property_identifier @name
-    \\    }
-    \\  }
-    \\  where {
-    \\    text(@expect) == "expect"
-    \\    anyOf(text(@name), "toBeDefined", "toBeUndefined", "toBeNull", "toBeTruthy", "toBeFalsy", "toHaveBeenCalled", "toContain")
-    \\  }
-    \\  emit @match { message "weak assertion - use .toEqual() with explicit values" }
-    \\}
-;
-
-const no_comments_except_directives_rule =
-    \\rule no-comments {
-    \\  lang go
-    \\  match comment @match
-    \\  where { !matches(text(@match), "^//go:") }
-    \\  emit @match { message "comments are not allowed - code should be self-documenting" }
-    \\}
-;
-
-const todo_comments_rule =
-    \\rule todo-comments {
-    \\  lang go
-    \\  match comment @match
-    \\  where { matches(text(@match), "TODO") }
-    \\  emit @match { message "TODO comments are not allowed" }
-    \\}
-;
-
-const cross_grammar_print_rule =
-    \\rule no-print-call {
-    \\  lang ts
-    \\  match call_expression @match {
-    \\    function: identifier @name
-    \\  }
-    \\  where { text(@name) == "print" }
-    \\  emit @match { message "print calls are not allowed" }
-    \\}
-;
-
-const Fixture = test_fixture.Fixture;
-
-fn newFixture(allocator: std.mem.Allocator, langs: []const language.Name) !*Fixture {
-    return Fixture.init(allocator, langs, "no-as-any", kata_no_as_any_rule);
-}
-
-fn newFixtureWithSettings(
-    allocator: std.mem.Allocator,
-    langs: []const language.Name,
-    settings: []const @import("engine").rule.RuleSetting,
-) !*Fixture {
-    return Fixture.initWithSettings(allocator, langs, "no-as-any", kata_no_as_any_rule, settings);
-}
-
-fn expectContextEntry(entry: diagnostic.Context, kind: diagnostic.ContextKind, name: []const u8) !void {
-    try std.testing.expectEqual(kind, entry.kind);
-    try std.testing.expectEqualStrings(name, entry.name);
+    try std.testing.expectEqualSlices(usize, &.{ 0, 1 }, table.get(as_expression));
+    try std.testing.expectEqualSlices(usize, &.{}, table.get(adapter.kindId("call_expression", true)));
 }
 
 test "engine: diagnostics carry class and method context" {
+    const std = @import("std");
+    const diagnostic = @import("engine").diagnostic;
+    const expectContextEntry = @import("../tests/engine/lint.zig").expectContextEntry;
+    const newFixture = @import("../tests/engine/lint.zig").newFixture;
+
     const gpa = std.testing.allocator;
     var arena = std.heap.ArenaAllocator.init(gpa);
     defer arena.deinit();
@@ -216,6 +61,10 @@ test "engine: diagnostics carry class and method context" {
 }
 
 test "engine: diagnostics name arrow contexts from declarators" {
+    const std = @import("std");
+    const expectContextEntry = @import("../tests/engine/lint.zig").expectContextEntry;
+    const newFixture = @import("../tests/engine/lint.zig").newFixture;
+
     const gpa = std.testing.allocator;
     var arena = std.heap.ArenaAllocator.init(gpa);
     defer arena.deinit();
@@ -231,6 +80,10 @@ test "engine: diagnostics name arrow contexts from declarators" {
 }
 
 test "engine: diagnostics name anonymous function contexts" {
+    const std = @import("std");
+    const expectContextEntry = @import("../tests/engine/lint.zig").expectContextEntry;
+    const newFixture = @import("../tests/engine/lint.zig").newFixture;
+
     const gpa = std.testing.allocator;
     var arena = std.heap.ArenaAllocator.init(gpa);
     defer arena.deinit();
@@ -246,6 +99,10 @@ test "engine: diagnostics name anonymous function contexts" {
 }
 
 test "engine: diagnostics keep the innermost four contexts" {
+    const std = @import("std");
+    const expectContextEntry = @import("../tests/engine/lint.zig").expectContextEntry;
+    const newFixture = @import("../tests/engine/lint.zig").newFixture;
+
     const gpa = std.testing.allocator;
     var arena = std.heap.ArenaAllocator.init(gpa);
     defer arena.deinit();
@@ -273,6 +130,9 @@ test "engine: diagnostics keep the innermost four contexts" {
 }
 
 test "engine: a matched function is not its own context" {
+    const std = @import("std");
+    const Fixture = @import("../test_fixture.zig").Fixture;
+
     const gpa = std.testing.allocator;
     var arena = std.heap.ArenaAllocator.init(gpa);
     defer arena.deinit();
@@ -293,6 +153,12 @@ test "engine: a matched function is not its own context" {
 }
 
 test "engine: go diagnostics carry type and method contexts" {
+    const std = @import("std");
+    const Fixture = @import("../test_fixture.zig").Fixture;
+    const expectContextEntry = @import("../tests/engine/lint.zig").expectContextEntry;
+
+    const blank_identifier_rule = @embedFile("../tests/engine/rules/blank-identifier.kata");
+
     const gpa = std.testing.allocator;
     var arena = std.heap.ArenaAllocator.init(gpa);
     defer arena.deinit();
@@ -328,6 +194,10 @@ test "engine: go diagnostics carry type and method contexts" {
 }
 
 test "engine: zig diagnostics carry container and function contexts" {
+    const std = @import("std");
+    const Fixture = @import("../test_fixture.zig").Fixture;
+    const expectContextEntry = @import("../tests/engine/lint.zig").expectContextEntry;
+
     const gpa = std.testing.allocator;
     var arena = std.heap.ArenaAllocator.init(gpa);
     defer arena.deinit();
@@ -357,6 +227,10 @@ test "engine: zig diagnostics carry container and function contexts" {
 }
 
 test "engine: zig diagnostics name test contexts" {
+    const std = @import("std");
+    const Fixture = @import("../test_fixture.zig").Fixture;
+    const expectContextEntry = @import("../tests/engine/lint.zig").expectContextEntry;
+
     const gpa = std.testing.allocator;
     var arena = std.heap.ArenaAllocator.init(gpa);
     defer arena.deinit();
@@ -381,6 +255,9 @@ test "engine: zig diagnostics name test contexts" {
 }
 
 test "engine: detects `as any`" {
+    const std = @import("std");
+    const newFixture = @import("../tests/engine/lint.zig").newFixture;
+
     const gpa = std.testing.allocator;
     var f = try newFixture(gpa, &.{.ts});
     defer f.deinit();
@@ -401,6 +278,9 @@ test "engine: detects `as any`" {
 }
 
 test "engine: detects `as any[]`" {
+    const std = @import("std");
+    const newFixture = @import("../tests/engine/lint.zig").newFixture;
+
     const gpa = std.testing.allocator;
     var f = try newFixture(gpa, &.{.ts});
     defer f.deinit();
@@ -414,6 +294,9 @@ test "engine: detects `as any[]`" {
 }
 
 test "engine: clean sources produce no diagnostics" {
+    const std = @import("std");
+    const newFixture = @import("../tests/engine/lint.zig").newFixture;
+
     const gpa = std.testing.allocator;
     var f = try newFixture(gpa, &.{.ts});
     defer f.deinit();
@@ -433,6 +316,9 @@ test "engine: clean sources produce no diagnostics" {
 }
 
 test "engine: language with zero rules lints clean and stays cached" {
+    const std = @import("std");
+    const newFixture = @import("../tests/engine/lint.zig").newFixture;
+
     const gpa = std.testing.allocator;
     var f = try newFixture(gpa, &.{.ts});
     defer f.deinit();
@@ -453,6 +339,9 @@ test "engine: language with zero rules lints clean and stays cached" {
 }
 
 test "engine: tsx detects `as any`" {
+    const std = @import("std");
+    const newFixture = @import("../tests/engine/lint.zig").newFixture;
+
     const gpa = std.testing.allocator;
     var arena = std.heap.ArenaAllocator.init(gpa);
     defer arena.deinit();
@@ -467,6 +356,9 @@ test "engine: tsx detects `as any`" {
 }
 
 test "engine: multiple violations across lines" {
+    const std = @import("std");
+    const newFixture = @import("../tests/engine/lint.zig").newFixture;
+
     const gpa = std.testing.allocator;
     var f = try newFixture(gpa, &.{.ts});
     defer f.deinit();
@@ -481,6 +373,9 @@ test "engine: multiple violations across lines" {
 }
 
 test "engine: per-language rule filtering" {
+    const std = @import("std");
+    const newFixture = @import("../tests/engine/lint.zig").newFixture;
+
     const gpa = std.testing.allocator;
     var f = try newFixture(gpa, &.{.ts});
     defer f.deinit();
@@ -497,6 +392,20 @@ test "engine: per-language rule filtering" {
 }
 
 test "engine: ts rules never evaluate go sources" {
+    const std = @import("std");
+    const Fixture = @import("../test_fixture.zig").Fixture;
+
+    const cross_grammar_print_rule =
+        \\rule no-print-call {
+        \\  lang ts
+        \\  match call_expression @match {
+        \\    function: identifier @name
+        \\  }
+        \\  where { text(@name) == "print" }
+        \\  emit @match { message "print calls are not allowed" }
+        \\}
+    ;
+
     const gpa = std.testing.allocator;
     var f = try Fixture.init(gpa, &.{.ts}, "no-print-call", cross_grammar_print_rule);
     defer f.deinit();
@@ -513,6 +422,28 @@ test "engine: ts rules never evaluate go sources" {
 }
 
 test "engine: weak assertions only match expect chains" {
+    const std = @import("std");
+    const Fixture = @import("../test_fixture.zig").Fixture;
+
+    const no_weak_assertions_rule =
+        \\rule no-weak-assertions {
+        \\  lang ts, tsx
+        \\  match call_expression @match {
+        \\    function: member_expression {
+        \\      object: call_expression {
+        \\        function: identifier @expect
+        \\      }
+        \\      property: property_identifier @name
+        \\    }
+        \\  }
+        \\  where {
+        \\    text(@expect) == "expect"
+        \\    anyOf(text(@name), "toBeDefined", "toBeUndefined", "toBeNull", "toBeTruthy", "toBeFalsy", "toHaveBeenCalled", "toContain")
+        \\  }
+        \\  emit @match { message "weak assertion - use .toEqual() with explicit values" }
+        \\}
+    ;
+
     const gpa = std.testing.allocator;
     var f = try Fixture.init(gpa, &.{ .ts, .tsx }, "no-weak-assertions", no_weak_assertions_rule);
     defer f.deinit();
@@ -535,6 +466,11 @@ test "engine: weak assertions only match expect chains" {
 }
 
 test "engine: go detects blank identifier short declaration" {
+    const std = @import("std");
+    const Fixture = @import("../test_fixture.zig").Fixture;
+
+    const blank_identifier_rule = @embedFile("../tests/engine/rules/blank-identifier.kata");
+
     const gpa = std.testing.allocator;
     var arena = std.heap.ArenaAllocator.init(gpa);
     defer arena.deinit();
@@ -562,6 +498,18 @@ test "engine: go detects blank identifier short declaration" {
 }
 
 test "engine: not-match? exempts matching comments" {
+    const std = @import("std");
+    const Fixture = @import("../test_fixture.zig").Fixture;
+
+    const no_comments_except_directives_rule =
+        \\rule no-comments {
+        \\  lang go
+        \\  match comment @match
+        \\  where { !matches(text(@match), "^//go:") }
+        \\  emit @match { message "comments are not allowed - code should be self-documenting" }
+        \\}
+    ;
+
     const gpa = std.testing.allocator;
     var f = try Fixture.init(gpa, &.{.go}, "no-comments", no_comments_except_directives_rule);
     defer f.deinit();
@@ -580,6 +528,18 @@ test "engine: not-match? exempts matching comments" {
 }
 
 test "engine: match? flags only matching comments" {
+    const std = @import("std");
+    const Fixture = @import("../test_fixture.zig").Fixture;
+
+    const todo_comments_rule =
+        \\rule todo-comments {
+        \\  lang go
+        \\  match comment @match
+        \\  where { matches(text(@match), "TODO") }
+        \\  emit @match { message "TODO comments are not allowed" }
+        \\}
+    ;
+
     const gpa = std.testing.allocator;
     var f = try Fixture.init(gpa, &.{.go}, "todo-comments", todo_comments_rule);
     defer f.deinit();
@@ -597,6 +557,9 @@ test "engine: match? flags only matching comments" {
 }
 
 test "engine: exclude-paths suppresses diagnostics for matching paths" {
+    const std = @import("std");
+    const Fixture = @import("../test_fixture.zig").Fixture;
+
     const gpa = std.testing.allocator;
     const rule =
         \\rule no-comments {
@@ -625,6 +588,9 @@ test "engine: exclude-paths suppresses diagnostics for matching paths" {
 }
 
 test "engine: exclude-paths set directive is accepted" {
+    const std = @import("std");
+    const Fixture = @import("../test_fixture.zig").Fixture;
+
     const gpa = std.testing.allocator;
     const rule =
         \\rule no-comments {
@@ -645,6 +611,34 @@ test "engine: exclude-paths set directive is accepted" {
 }
 
 test "engine: go detects console output" {
+    const std = @import("std");
+    const Fixture = @import("../test_fixture.zig").Fixture;
+
+    const go_no_console_rule =
+        \\rule no-console {
+        \\  lang go
+        \\  match call_expression @match {
+        \\    function: identifier @name
+        \\  }
+        \\  where { anyOf(text(@name), "print", "println") }
+        \\  emit @match { message "console output is not allowed - use proper instrumentation" }
+        \\}
+        \\rule no-console {
+        \\  lang go
+        \\  match call_expression @match {
+        \\    function: selector_expression {
+        \\      operand: identifier @pkg
+        \\      field: field_identifier @name
+        \\    }
+        \\  }
+        \\  where {
+        \\    anyOf(text(@pkg), "fmt", "log")
+        \\    anyOf(text(@name), "Print", "Printf", "Println")
+        \\  }
+        \\  emit @match { message "console output is not allowed - use proper instrumentation" }
+        \\}
+    ;
+
     const gpa = std.testing.allocator;
     var arena = std.heap.ArenaAllocator.init(gpa);
     defer arena.deinit();
@@ -671,24 +665,27 @@ test "engine: go detects console output" {
     }
 }
 
-const repo_complexity_rule =
-    \\rule repo-complexity {
-    \\  lang ts
-    \\  match class_declaration @match {
-    \\    name: type_identifier @name
-    \\    body: class_body {
-    \\      child: method_definition @fn
-    \\    }
-    \\  }
-    \\  where {
-    \\    matches(text(@name), "Repository$")
-    \\    complexity(@fn) > 2
-    \\  }
-    \\  emit @match { message "repository methods must keep complexity <= 2" }
-    \\}
-;
-
 test "engine: where scopes complexity to matching classes only" {
+    const std = @import("std");
+    const Fixture = @import("../test_fixture.zig").Fixture;
+
+    const repo_complexity_rule =
+        \\rule repo-complexity {
+        \\  lang ts
+        \\  match class_declaration @match {
+        \\    name: type_identifier @name
+        \\    body: class_body {
+        \\      child: method_definition @fn
+        \\    }
+        \\  }
+        \\  where {
+        \\    matches(text(@name), "Repository$")
+        \\    complexity(@fn) > 2
+        \\  }
+        \\  emit @match { message "repository methods must keep complexity <= 2" }
+        \\}
+    ;
+
     const gpa = std.testing.allocator;
     var f = try Fixture.init(gpa, &.{.ts}, "repo-complexity", repo_complexity_rule);
     defer f.deinit();
@@ -720,6 +717,9 @@ test "engine: where scopes complexity to matching classes only" {
 }
 
 test "engine: where complexity excludes nested functions" {
+    const std = @import("std");
+    const Fixture = @import("../test_fixture.zig").Fixture;
+
     const gpa = std.testing.allocator;
     const rule =
         \\rule method-complexity {
@@ -749,6 +749,9 @@ test "engine: where complexity excludes nested functions" {
 }
 
 test "engine: where scopes complexity to go receiver types" {
+    const std = @import("std");
+    const Fixture = @import("../test_fixture.zig").Fixture;
+
     const gpa = std.testing.allocator;
     const rule =
         \\rule repo-complexity {
@@ -794,6 +797,9 @@ test "engine: where scopes complexity to go receiver types" {
 }
 
 test "engine: where nesting fires beyond the threshold" {
+    const std = @import("std");
+    const Fixture = @import("../test_fixture.zig").Fixture;
+
     const gpa = std.testing.allocator;
     const rule =
         \\rule max-nesting {
@@ -833,6 +839,9 @@ test "engine: where nesting fires beyond the threshold" {
 }
 
 test "engine: where composes length and complexity" {
+    const std = @import("std");
+    const Fixture = @import("../test_fixture.zig").Fixture;
+
     const gpa = std.testing.allocator;
     var arena = std.heap.ArenaAllocator.init(gpa);
     defer arena.deinit();
@@ -872,6 +881,10 @@ test "engine: where composes length and complexity" {
 }
 
 test "engine: severity defaults to error" {
+    const std = @import("std");
+    const diagnostic = @import("engine").diagnostic;
+    const newFixture = @import("../tests/engine/lint.zig").newFixture;
+
     const gpa = std.testing.allocator;
     var f = try newFixture(gpa, &.{.ts});
     defer f.deinit();
@@ -884,6 +897,10 @@ test "engine: severity defaults to error" {
 }
 
 test "engine: set severity warn stamps warn on diagnostics" {
+    const std = @import("std");
+    const diagnostic = @import("engine").diagnostic;
+    const Fixture = @import("../test_fixture.zig").Fixture;
+
     const gpa = std.testing.allocator;
     const rule =
         \\rule no-comments {
@@ -905,6 +922,10 @@ test "engine: set severity warn stamps warn on diagnostics" {
 }
 
 test "engine: set severity error keeps error" {
+    const std = @import("std");
+    const diagnostic = @import("engine").diagnostic;
+    const Fixture = @import("../test_fixture.zig").Fixture;
+
     const gpa = std.testing.allocator;
     const rule =
         \\rule no-comments {
@@ -925,6 +946,10 @@ test "engine: set severity error keeps error" {
 }
 
 test "engine: setting severity warn demotes matching rule" {
+    const std = @import("std");
+    const diagnostic = @import("engine").diagnostic;
+    const newFixtureWithSettings = @import("../tests/engine/lint.zig").newFixtureWithSettings;
+
     const gpa = std.testing.allocator;
     var f = try newFixtureWithSettings(gpa, &.{.ts}, &.{.{ .lang = .ts, .id = "no-as-any", .severity = .warn }});
     defer f.deinit();
@@ -937,6 +962,9 @@ test "engine: setting severity warn demotes matching rule" {
 }
 
 test "engine: setting exclude glob suppresses diagnostics for matching paths" {
+    const std = @import("std");
+    const newFixtureWithSettings = @import("../tests/engine/lint.zig").newFixtureWithSettings;
+
     const gpa = std.testing.allocator;
     var f = try newFixtureWithSettings(gpa, &.{.ts}, &.{.{ .lang = .ts, .id = "no-as-any", .exclude = &.{"src/gen/**"} }});
     defer f.deinit();
@@ -951,6 +979,10 @@ test "engine: setting exclude glob suppresses diagnostics for matching paths" {
 }
 
 test "engine: setting scoped to another language keeps error" {
+    const std = @import("std");
+    const diagnostic = @import("engine").diagnostic;
+    const newFixtureWithSettings = @import("../tests/engine/lint.zig").newFixtureWithSettings;
+
     const gpa = std.testing.allocator;
     var f = try newFixtureWithSettings(gpa, &.{.ts}, &.{.{ .lang = .go, .id = "no-as-any", .severity = .warn }});
     defer f.deinit();
@@ -963,6 +995,9 @@ test "engine: setting scoped to another language keeps error" {
 }
 
 test "engine: where params counts ts function parameters" {
+    const std = @import("std");
+    const Fixture = @import("../test_fixture.zig").Fixture;
+
     const gpa = std.testing.allocator;
     const rule =
         \\rule max-params {
@@ -987,6 +1022,9 @@ test "engine: where params counts ts function parameters" {
 }
 
 test "engine: where params counts go grouped parameter names" {
+    const std = @import("std");
+    const Fixture = @import("../test_fixture.zig").Fixture;
+
     const gpa = std.testing.allocator;
     const rule =
         \\rule max-params {
@@ -1011,6 +1049,9 @@ test "engine: where params counts go grouped parameter names" {
 }
 
 test "engine: where args counts call arguments" {
+    const std = @import("std");
+    const Fixture = @import("../test_fixture.zig").Fixture;
+
     const gpa = std.testing.allocator;
     const rule =
         \\rule max-args {
@@ -1032,6 +1073,9 @@ test "engine: where args counts call arguments" {
 }
 
 test "engine: where args ignores comments between arguments" {
+    const std = @import("std");
+    const Fixture = @import("../test_fixture.zig").Fixture;
+
     const gpa = std.testing.allocator;
     const rule =
         \\rule max-args {
@@ -1051,6 +1095,9 @@ test "engine: where args ignores comments between arguments" {
 }
 
 test "engine: where params ignores comments in ts parameter list" {
+    const std = @import("std");
+    const Fixture = @import("../test_fixture.zig").Fixture;
+
     const gpa = std.testing.allocator;
     const rule =
         \\rule max-params {
@@ -1070,6 +1117,9 @@ test "engine: where params ignores comments in ts parameter list" {
 }
 
 test "engine: where params ignores comments in go parameter list" {
+    const std = @import("std");
+    const Fixture = @import("../test_fixture.zig").Fixture;
+
     const gpa = std.testing.allocator;
     const rule =
         \\rule max-params {
@@ -1092,6 +1142,9 @@ test "engine: where params ignores comments in go parameter list" {
 }
 
 test "engine: where text compares numeric capture text" {
+    const std = @import("std");
+    const Fixture = @import("../test_fixture.zig").Fixture;
+
     const gpa = std.testing.allocator;
     const rule =
         \\rule short-timeouts {
@@ -1116,6 +1169,9 @@ test "engine: where text compares numeric capture text" {
 }
 
 test "engine: where text on non-numeric capture never fires" {
+    const std = @import("std");
+    const Fixture = @import("../test_fixture.zig").Fixture;
+
     const gpa = std.testing.allocator;
     const rule =
         \\rule never {
@@ -1137,6 +1193,9 @@ test "engine: where text on non-numeric capture never fires" {
 }
 
 test "engine: message interpolates measures and capture text" {
+    const std = @import("std");
+    const Fixture = @import("../test_fixture.zig").Fixture;
+
     const gpa = std.testing.allocator;
     var arena = std.heap.ArenaAllocator.init(gpa);
     defer arena.deinit();
@@ -1166,6 +1225,9 @@ test "engine: message interpolates measures and capture text" {
 }
 
 test "engine: message interpolation works without a where predicate" {
+    const std = @import("std");
+    const Fixture = @import("../test_fixture.zig").Fixture;
+
     const gpa = std.testing.allocator;
     var arena = std.heap.ArenaAllocator.init(gpa);
     defer arena.deinit();
@@ -1190,6 +1252,9 @@ test "engine: message interpolation works without a where predicate" {
 }
 
 test "engine: message renders doubled braces as literals" {
+    const std = @import("std");
+    const Fixture = @import("../test_fixture.zig").Fixture;
+
     const gpa = std.testing.allocator;
     var arena = std.heap.ArenaAllocator.init(gpa);
     defer arena.deinit();
@@ -1210,6 +1275,9 @@ test "engine: message renders doubled braces as literals" {
 }
 
 test "engine: message renders escaped braces around a placeholder" {
+    const std = @import("std");
+    const Fixture = @import("../test_fixture.zig").Fixture;
+
     const gpa = std.testing.allocator;
     var arena = std.heap.ArenaAllocator.init(gpa);
     defer arena.deinit();
@@ -1229,20 +1297,12 @@ test "engine: message renders escaped braces around a placeholder" {
     try std.testing.expectEqualStrings("{1}", diags[0].message);
 }
 
-const kata_no_console_rule =
-    \\rule no-console {
-    \\  lang ts
-    \\  match call_expression @match {
-    \\    function: member_expression {
-    \\      object: identifier @receiver
-    \\    }
-    \\  }
-    \\  where { text(@receiver) == "console" }
-    \\  emit @match { message "console is not allowed" }
-    \\}
-;
-
 test "engine: lints with a kata rule" {
+    const std = @import("std");
+    const Fixture = @import("../test_fixture.zig").Fixture;
+
+    const kata_no_console_rule = @embedFile("../tests/engine/rules/no-console.kata");
+
     const gpa = std.testing.allocator;
     var f = try Fixture.init(gpa, &.{.ts}, "no-console", kata_no_console_rule);
     defer f.deinit();
@@ -1260,8 +1320,14 @@ test "engine: lints with a kata rule" {
 }
 
 test "engine: multiple kata rules fire together" {
+    const std = @import("std");
+    const test_fixture = @import("../test_fixture.zig");
+    const Fixture = @import("../test_fixture.zig").Fixture;
+
+    const kata_no_console_rule = @embedFile("../tests/engine/rules/no-console.kata");
+
     const gpa = std.testing.allocator;
-    var f = try Fixture.init(gpa, &.{.ts}, "no-as-any", kata_no_as_any_rule);
+    var f = try Fixture.init(gpa, &.{.ts}, "no-as-any", test_fixture.no_as_any_rule);
     defer f.deinit();
     try f.add(.ts, "no-console", kata_no_console_rule);
 
@@ -1273,49 +1339,19 @@ test "engine: multiple kata rules fire together" {
     try std.testing.expectEqualStrings("no-console", diags[1].rule_id);
 }
 
-const kata_aaa_const_rule =
-    \\rule aaa-const {
-    \\  lang ts
-    \\  match lexical_declaration @match
-    \\  emit @match { message "declaration" }
-    \\}
-;
-
-const kata_zzz_call_rule =
-    \\rule zzz-call {
-    \\  lang ts
-    \\  match call_expression @match
-    \\  emit @match { message "call" }
-    \\}
-;
-
-const kata_aaa_call_rule =
-    \\rule aaa-call {
-    \\  lang ts
-    \\  match call_expression @match
-    \\  emit @match { message "call" }
-    \\}
-;
-
-const kata_zzz_parent_anchor_rule =
-    \\rule zzz-parent-anchor {
-    \\  lang ts
-    \\  match function_declaration {
-    \\    name: identifier @match
-    \\  }
-    \\  emit @match { message "parent anchor" }
-    \\}
-;
-
-const kata_aaa_child_anchor_rule =
-    \\rule aaa-child-anchor {
-    \\  lang ts
-    \\  match identifier @match
-    \\  emit @match { message "child anchor" }
-    \\}
-;
-
 test "engine: diagnostics come out in source position order across rules" {
+    const std = @import("std");
+    const Fixture = @import("../test_fixture.zig").Fixture;
+
+    const kata_aaa_const_rule =
+        \\rule aaa-const {
+        \\  lang ts
+        \\  match lexical_declaration @match
+        \\  emit @match { message "declaration" }
+        \\}
+    ;
+    const kata_zzz_call_rule = @embedFile("../tests/engine/rules/zzz-call.kata");
+
     const gpa = std.testing.allocator;
     var f = try Fixture.init(gpa, &.{.ts}, "aaa-const", kata_aaa_const_rule);
     defer f.deinit();
@@ -1332,6 +1368,18 @@ test "engine: diagnostics come out in source position order across rules" {
 }
 
 test "engine: rules on the same node emit in rule id order" {
+    const std = @import("std");
+    const Fixture = @import("../test_fixture.zig").Fixture;
+
+    const kata_zzz_call_rule = @embedFile("../tests/engine/rules/zzz-call.kata");
+    const kata_aaa_call_rule =
+        \\rule aaa-call {
+        \\  lang ts
+        \\  match call_expression @match
+        \\  emit @match { message "call" }
+        \\}
+    ;
+
     const gpa = std.testing.allocator;
     var f = try Fixture.init(gpa, &.{.ts}, "zzz-call", kata_zzz_call_rule);
     defer f.deinit();
@@ -1346,6 +1394,26 @@ test "engine: rules on the same node emit in rule id order" {
 }
 
 test "engine: emitted ranges sort independently of pattern anchors" {
+    const std = @import("std");
+    const Fixture = @import("../test_fixture.zig").Fixture;
+
+    const kata_zzz_parent_anchor_rule =
+        \\rule zzz-parent-anchor {
+        \\  lang ts
+        \\  match function_declaration {
+        \\    name: identifier @match
+        \\  }
+        \\  emit @match { message "parent anchor" }
+        \\}
+    ;
+    const kata_aaa_child_anchor_rule =
+        \\rule aaa-child-anchor {
+        \\  lang ts
+        \\  match identifier @match
+        \\  emit @match { message "child anchor" }
+        \\}
+    ;
+
     const gpa = std.testing.allocator;
     var arena = std.heap.ArenaAllocator.init(gpa);
     defer arena.deinit();
@@ -1361,6 +1429,9 @@ test "engine: emitted ranges sort independently of pattern anchors" {
 }
 
 test "engine: kata measure rules use the metric context" {
+    const std = @import("std");
+    const Fixture = @import("../test_fixture.zig").Fixture;
+
     const gpa = std.testing.allocator;
     const measured =
         \\rule max-complexity {
@@ -1383,6 +1454,10 @@ test "engine: kata measure rules use the metric context" {
 }
 
 test "engine: kata parse error reports the rule id and position" {
+    const std = @import("std");
+    const language = @import("engine").language;
+    const Fixture = @import("../test_fixture.zig").Fixture;
+
     const gpa = std.testing.allocator;
     var f = try Fixture.init(gpa, &.{.ts}, "no-x", "rule no-x {\n  lang ts\n");
     defer f.deinit();
@@ -1396,6 +1471,11 @@ test "engine: kata parse error reports the rule id and position" {
 }
 
 test "engine: kata rule id must match the file name" {
+    const std = @import("std");
+    const Fixture = @import("../test_fixture.zig").Fixture;
+
+    const kata_no_console_rule = @embedFile("../tests/engine/rules/no-console.kata");
+
     const gpa = std.testing.allocator;
     var f = try Fixture.init(gpa, &.{.ts}, "other-name", kata_no_console_rule);
     defer f.deinit();
@@ -1406,6 +1486,12 @@ test "engine: kata rule id must match the file name" {
 }
 
 test "engine: kata rule must declare the directory language" {
+    const std = @import("std");
+    const language = @import("engine").language;
+    const Fixture = @import("../test_fixture.zig").Fixture;
+
+    const kata_no_console_rule = @embedFile("../tests/engine/rules/no-console.kata");
+
     const gpa = std.testing.allocator;
     var f = try Fixture.init(gpa, &.{.go}, "no-console", kata_no_console_rule);
     defer f.deinit();
@@ -1416,6 +1502,9 @@ test "engine: kata rule must declare the directory language" {
 }
 
 test "engine: kata rule variants in one file all fire" {
+    const std = @import("std");
+    const Fixture = @import("../test_fixture.zig").Fixture;
+
     const gpa = std.testing.allocator;
     const variants =
         \\rule no-any {
@@ -1449,6 +1538,9 @@ test "engine: kata rule variants in one file all fire" {
 }
 
 test "engine: kata variant with a different id fails" {
+    const std = @import("std");
+    const Fixture = @import("../test_fixture.zig").Fixture;
+
     const gpa = std.testing.allocator;
     const two_rules =
         \\rule no-a {
@@ -1470,6 +1562,9 @@ test "engine: kata variant with a different id fails" {
 }
 
 test "engine: project kata rules cannot load from language dirs" {
+    const std = @import("std");
+    const Fixture = @import("../test_fixture.zig").Fixture;
+
     const gpa = std.testing.allocator;
     const project_rule =
         \\rule boundaries {
@@ -1484,28 +1579,31 @@ test "engine: project kata rules cannot load from language dirs" {
     try std.testing.expectEqualStrings("project rules are not supported yet", f.engine.compile_diag.detail);
 }
 
-const kata_console_outside_logger =
-    \\rule console-outside-logger {
-    \\  lang ts
-    \\  match call_expression @match {
-    \\    function: member_expression {
-    \\      object: identifier @obj
-    \\    }
-    \\  }
-    \\  where {
-    \\    text(@obj) == "console"
-    \\    not inside @match class_declaration {
-    \\      name: type_identifier @name
-    \\      where {
-    \\        text(@name) == "Logger"
-    \\      }
-    \\    }
-    \\  }
-    \\  emit @match { message "console is only allowed inside Logger" }
-    \\}
-;
-
 test "engine: not inside skips matches enclosed by the named class" {
+    const std = @import("std");
+    const Fixture = @import("../test_fixture.zig").Fixture;
+
+    const kata_console_outside_logger =
+        \\rule console-outside-logger {
+        \\  lang ts
+        \\  match call_expression @match {
+        \\    function: member_expression {
+        \\      object: identifier @obj
+        \\    }
+        \\  }
+        \\  where {
+        \\    text(@obj) == "console"
+        \\    not inside @match class_declaration {
+        \\      name: type_identifier @name
+        \\      where {
+        \\        text(@name) == "Logger"
+        \\      }
+        \\    }
+        \\  }
+        \\  emit @match { message "console is only allowed inside Logger" }
+        \\}
+    ;
+
     const gpa = std.testing.allocator;
     var arena = std.heap.ArenaAllocator.init(gpa);
     defer arena.deinit();
@@ -1524,20 +1622,23 @@ test "engine: not inside skips matches enclosed by the named class" {
     try std.testing.expectEqual(@as(u32, 2), diags[1].range.start.line);
 }
 
-const kata_no_empty_catch =
-    \\rule no-empty-catch {
-    \\  lang ts
-    \\  match catch_clause @match {
-    \\    body: statement_block @body
-    \\  }
-    \\  where {
-    \\    not has @body [throw_statement, call_expression]
-    \\  }
-    \\  emit @match { message "catch block must handle or rethrow the error" }
-    \\}
-;
-
 test "engine: not has fires only when the subtree lacks a match" {
+    const std = @import("std");
+    const Fixture = @import("../test_fixture.zig").Fixture;
+
+    const kata_no_empty_catch =
+        \\rule no-empty-catch {
+        \\  lang ts
+        \\  match catch_clause @match {
+        \\    body: statement_block @body
+        \\  }
+        \\  where {
+        \\    not has @body [throw_statement, call_expression]
+        \\  }
+        \\  emit @match { message "catch block must handle or rethrow the error" }
+        \\}
+    ;
+
     const gpa = std.testing.allocator;
     var f = try Fixture.init(gpa, &.{.ts}, "no-empty-catch", kata_no_empty_catch);
     defer f.deinit();
@@ -1553,18 +1654,21 @@ test "engine: not has fires only when the subtree lacks a match" {
     try std.testing.expectEqual(@as(u32, 0), diags[0].range.start.line);
 }
 
-const kata_statement_call =
-    \\rule statement-call {
-    \\  lang ts
-    \\  match call_expression @match
-    \\  where {
-    \\    parent @match expression_statement
-    \\  }
-    \\  emit @match { message "call is a bare statement" }
-    \\}
-;
-
 test "engine: parent matches the direct parent, not any ancestor" {
+    const std = @import("std");
+    const Fixture = @import("../test_fixture.zig").Fixture;
+
+    const kata_statement_call =
+        \\rule statement-call {
+        \\  lang ts
+        \\  match call_expression @match
+        \\  where {
+        \\    parent @match expression_statement
+        \\  }
+        \\  emit @match { message "call is a bare statement" }
+        \\}
+    ;
+
     const gpa = std.testing.allocator;
     var f = try Fixture.init(gpa, &.{.ts}, "statement-call", kata_statement_call);
     defer f.deinit();
@@ -1583,22 +1687,25 @@ test "engine: parent matches the direct parent, not any ancestor" {
     try std.testing.expectEqual(@as(u32, 0), diags[1].range.start.column);
 }
 
-const kata_no_void =
-    \\rule no-void {
-    \\  lang ts
-    \\  match unary_expression @match {
-    \\    operator: "void"
-    \\  }
-    \\  where {
-    \\    text(@match) != "void 0"
-    \\    text(@match) != "void(0)"
-    \\    not parent @match expression_statement
-    \\  }
-    \\  emit @match { message "void operator is not allowed - use undefined or remove it" }
-    \\}
-;
-
 test "engine: no-void flags sub-expression void and exempts statements and void 0" {
+    const std = @import("std");
+    const Fixture = @import("../test_fixture.zig").Fixture;
+
+    const kata_no_void =
+        \\rule no-void {
+        \\  lang ts
+        \\  match unary_expression @match {
+        \\    operator: "void"
+        \\  }
+        \\  where {
+        \\    text(@match) != "void 0"
+        \\    text(@match) != "void(0)"
+        \\    not parent @match expression_statement
+        \\  }
+        \\  emit @match { message "void operator is not allowed - use undefined or remove it" }
+        \\}
+    ;
+
     const gpa = std.testing.allocator;
     var f = try Fixture.init(gpa, &.{.ts}, "no-void", kata_no_void);
     defer f.deinit();
@@ -1623,22 +1730,25 @@ test "engine: no-void flags sub-expression void and exempts statements and void 
     try std.testing.expectEqual(@as(u32, 8), diags[2].range.start.line);
 }
 
-const kata_any_of_helper =
-    \\rule no-weak-assertions {
-    \\  lang ts
-    \\  match call_expression @match {
-    \\    function: member_expression {
-    \\      property: property_identifier @name
-    \\    }
-    \\  }
-    \\  where {
-    \\    anyOf(text(@name), "toBeNull", "toBeTruthy")
-    \\  }
-    \\  emit @match { message "weak assertion" }
-    \\}
-;
-
 test "engine: anyOf helper flags any listed matcher and nothing else" {
+    const std = @import("std");
+    const Fixture = @import("../test_fixture.zig").Fixture;
+
+    const kata_any_of_helper =
+        \\rule no-weak-assertions {
+        \\  lang ts
+        \\  match call_expression @match {
+        \\    function: member_expression {
+        \\      property: property_identifier @name
+        \\    }
+        \\  }
+        \\  where {
+        \\    anyOf(text(@name), "toBeNull", "toBeTruthy")
+        \\  }
+        \\  emit @match { message "weak assertion" }
+        \\}
+    ;
+
     const gpa = std.testing.allocator;
     var f = try Fixture.init(gpa, &.{.ts}, "no-weak-assertions", kata_any_of_helper);
     defer f.deinit();
@@ -1656,22 +1766,25 @@ test "engine: anyOf helper flags any listed matcher and nothing else" {
     try std.testing.expectEqual(@as(u32, 1), diags[1].range.start.line);
 }
 
-const kata_in_operator =
-    \\rule no-weak-assertions {
-    \\  lang ts
-    \\  match call_expression @match {
-    \\    function: member_expression {
-    \\      property: property_identifier @name
-    \\    }
-    \\  }
-    \\  where {
-    \\    text(@name) in ["toBeNull", "toBeTruthy"]
-    \\  }
-    \\  emit @match { message "weak assertion" }
-    \\}
-;
-
 test "engine: in operator flags any listed matcher and nothing else" {
+    const std = @import("std");
+    const Fixture = @import("../test_fixture.zig").Fixture;
+
+    const kata_in_operator =
+        \\rule no-weak-assertions {
+        \\  lang ts
+        \\  match call_expression @match {
+        \\    function: member_expression {
+        \\      property: property_identifier @name
+        \\    }
+        \\  }
+        \\  where {
+        \\    text(@name) in ["toBeNull", "toBeTruthy"]
+        \\  }
+        \\  emit @match { message "weak assertion" }
+        \\}
+    ;
+
     const gpa = std.testing.allocator;
     var f = try Fixture.init(gpa, &.{.ts}, "no-weak-assertions", kata_in_operator);
     defer f.deinit();
@@ -1689,22 +1802,25 @@ test "engine: in operator flags any listed matcher and nothing else" {
     try std.testing.expectEqual(@as(u32, 1), diags[1].range.start.line);
 }
 
-const kata_not_in_operator =
-    \\rule allowlist {
-    \\  lang ts
-    \\  match call_expression @match {
-    \\    function: member_expression {
-    \\      property: property_identifier @name
-    \\    }
-    \\  }
-    \\  where {
-    \\    text(@name) not in ["toEqual", "toStrictEqual"]
-    \\  }
-    \\  emit @match { message "not allowlisted" }
-    \\}
-;
-
 test "engine: not in operator flags everything outside the set" {
+    const std = @import("std");
+    const Fixture = @import("../test_fixture.zig").Fixture;
+
+    const kata_not_in_operator =
+        \\rule allowlist {
+        \\  lang ts
+        \\  match call_expression @match {
+        \\    function: member_expression {
+        \\      property: property_identifier @name
+        \\    }
+        \\  }
+        \\  where {
+        \\    text(@name) not in ["toEqual", "toStrictEqual"]
+        \\  }
+        \\  emit @match { message "not allowlisted" }
+        \\}
+    ;
+
     const gpa = std.testing.allocator;
     var f = try Fixture.init(gpa, &.{.ts}, "allowlist", kata_not_in_operator);
     defer f.deinit();
@@ -1721,18 +1837,21 @@ test "engine: not in operator flags everything outside the set" {
     try std.testing.expectEqual(@as(u32, 2), diags[1].range.start.line);
 }
 
-const kata_too_many_returns =
-    \\rule too-many-returns {
-    \\  lang ts
-    \\  match function_declaration @match
-    \\  where {
-    \\    count @match return_statement > 3
-    \\  }
-    \\  emit @match { message "function has too many return statements" }
-    \\}
-;
-
 test "engine: count compares nested match totals" {
+    const std = @import("std");
+    const Fixture = @import("../test_fixture.zig").Fixture;
+
+    const kata_too_many_returns =
+        \\rule too-many-returns {
+        \\  lang ts
+        \\  match function_declaration @match
+        \\  where {
+        \\    count @match return_statement > 3
+        \\  }
+        \\  emit @match { message "function has too many return statements" }
+        \\}
+    ;
+
     const gpa = std.testing.allocator;
     var f = try Fixture.init(gpa, &.{.ts}, "too-many-returns", kata_too_many_returns);
     defer f.deinit();
@@ -1756,24 +1875,27 @@ test "engine: count compares nested match totals" {
     try std.testing.expectEqual(@as(u32, 0), diags[0].range.start.line);
 }
 
-const kata_complex_class =
-    \\rule complex-class {
-    \\  lang ts
-    \\  match class_declaration @match {
-    \\    name: type_identifier @name
-    \\  }
-    \\  where {
-    \\    has @match method_definition @method {
-    \\      where {
-    \\        complexity(@method) > 2
-    \\      }
-    \\    }
-    \\  }
-    \\  emit @match { message "class has a complex method" }
-    \\}
-;
-
 test "engine: has evaluates measures in the nested where" {
+    const std = @import("std");
+    const Fixture = @import("../test_fixture.zig").Fixture;
+
+    const kata_complex_class =
+        \\rule complex-class {
+        \\  lang ts
+        \\  match class_declaration @match {
+        \\    name: type_identifier @name
+        \\  }
+        \\  where {
+        \\    has @match method_definition @method {
+        \\      where {
+        \\        complexity(@method) > 2
+        \\      }
+        \\    }
+        \\  }
+        \\  emit @match { message "class has a complex method" }
+        \\}
+    ;
+
     const gpa = std.testing.allocator;
     var f = try Fixture.init(gpa, &.{.ts}, "complex-class", kata_complex_class);
     defer f.deinit();
@@ -1797,18 +1919,21 @@ test "engine: has evaluates measures in the nested where" {
     try std.testing.expectEqual(@as(u32, 0), diags[0].range.start.line);
 }
 
-const kata_self_has =
-    \\rule self-has {
-    \\  lang ts
-    \\  match return_statement @match
-    \\  where {
-    \\    has @match return_statement
-    \\  }
-    \\  emit @match { message "return contains a return" }
-    \\}
-;
-
 test "engine: has rejects the same-range self match" {
+    const std = @import("std");
+    const Fixture = @import("../test_fixture.zig").Fixture;
+
+    const kata_self_has =
+        \\rule self-has {
+        \\  lang ts
+        \\  match return_statement @match
+        \\  where {
+        \\    has @match return_statement
+        \\  }
+        \\  emit @match { message "return contains a return" }
+        \\}
+    ;
+
     const gpa = std.testing.allocator;
     var f = try Fixture.init(gpa, &.{.ts}, "self-has", kata_self_has);
     defer f.deinit();
@@ -1819,22 +1944,25 @@ test "engine: has rejects the same-range self match" {
     try std.testing.expectEqual(@as(usize, 0), diags.len);
 }
 
-const kata_missing_subject =
-    \\rule missing-subject {
-    \\  lang ts
-    \\  match function_declaration @match {
-    \\    body: statement_block {
-    \\      children: return_statement @rets
-    \\    }
-    \\  }
-    \\  where {
-    \\    has @rets call_expression
-    \\  }
-    \\  emit @match { message "a return calls something" }
-    \\}
-;
-
 test "engine: a missing subject capture evaluates to false" {
+    const std = @import("std");
+    const Fixture = @import("../test_fixture.zig").Fixture;
+
+    const kata_missing_subject =
+        \\rule missing-subject {
+        \\  lang ts
+        \\  match function_declaration @match {
+        \\    body: statement_block {
+        \\      children: return_statement @rets
+        \\    }
+        \\  }
+        \\  where {
+        \\    has @rets call_expression
+        \\  }
+        \\  emit @match { message "a return calls something" }
+        \\}
+    ;
+
     const gpa = std.testing.allocator;
     var f = try Fixture.init(gpa, &.{.ts}, "missing-subject", kata_missing_subject);
     defer f.deinit();
@@ -1846,22 +1974,25 @@ test "engine: a missing subject capture evaluates to false" {
     try std.testing.expectEqual(@as(u32, 1), diags[0].range.start.line);
 }
 
-const kata_effect_hooks =
-    \\rule effect-hooks {
-    \\  lang ts
-    \\  match call_expression @match {
-    \\    function: identifier @fn
-    \\  }
-    \\  where {
-    \\    startsWith(text(@fn), "use")
-    \\    endsWith(text(@fn), "Effect")
-    \\    !contains(text(@fn), "Legacy")
-    \\  }
-    \\  emit @match { message "effect hook call" }
-    \\}
-;
-
 test "engine: string helper predicates filter matches" {
+    const std = @import("std");
+    const Fixture = @import("../test_fixture.zig").Fixture;
+
+    const kata_effect_hooks =
+        \\rule effect-hooks {
+        \\  lang ts
+        \\  match call_expression @match {
+        \\    function: identifier @fn
+        \\  }
+        \\  where {
+        \\    startsWith(text(@fn), "use")
+        \\    endsWith(text(@fn), "Effect")
+        \\    !contains(text(@fn), "Legacy")
+        \\  }
+        \\  emit @match { message "effect hook call" }
+        \\}
+    ;
+
     const gpa = std.testing.allocator;
     var f = try Fixture.init(gpa, &.{.ts}, "effect-hooks", kata_effect_hooks);
     defer f.deinit();
@@ -1879,22 +2010,25 @@ test "engine: string helper predicates filter matches" {
     try std.testing.expectEqual(@as(u32, 0), diags[0].range.start.line);
 }
 
-const kata_glob_imports =
-    \\rule no-internal-imports {
-    \\  lang ts
-    \\  match import_statement {
-    \\    source: string {
-    \\      child: string_fragment @src
-    \\    }
-    \\  }
-    \\  where {
-    \\    glob(text(@src), "**/internal/**")
-    \\  }
-    \\  emit @src { message "internal import" }
-    \\}
-;
-
 test "engine: glob predicate filters matches" {
+    const std = @import("std");
+    const Fixture = @import("../test_fixture.zig").Fixture;
+
+    const kata_glob_imports =
+        \\rule no-internal-imports {
+        \\  lang ts
+        \\  match import_statement {
+        \\    source: string {
+        \\      child: string_fragment @src
+        \\    }
+        \\  }
+        \\  where {
+        \\    glob(text(@src), "**/internal/**")
+        \\  }
+        \\  emit @src { message "internal import" }
+        \\}
+    ;
+
     const gpa = std.testing.allocator;
     var f = try Fixture.init(gpa, &.{.ts}, "no-internal-imports", kata_glob_imports);
     defer f.deinit();
@@ -1910,22 +2044,25 @@ test "engine: glob predicate filters matches" {
     try std.testing.expectEqual(@as(u32, 0), diags[0].range.start.line);
 }
 
-const kata_no_early_exit =
-    \\rule no-early-exit {
-    \\  lang ts
-    \\  match function_declaration @match {
-    \\    body: statement_block {
-    \\      children: return_statement @rets
-    \\    }
-    \\  }
-    \\  where {
-    \\    !capture(@rets)
-    \\  }
-    \\  emit @match { message "function never returns a value" }
-    \\}
-;
-
 test "engine: capture predicate tests optional capture presence" {
+    const std = @import("std");
+    const Fixture = @import("../test_fixture.zig").Fixture;
+
+    const kata_no_early_exit =
+        \\rule no-early-exit {
+        \\  lang ts
+        \\  match function_declaration @match {
+        \\    body: statement_block {
+        \\      children: return_statement @rets
+        \\    }
+        \\  }
+        \\  where {
+        \\    !capture(@rets)
+        \\  }
+        \\  emit @match { message "function never returns a value" }
+        \\}
+    ;
+
     const gpa = std.testing.allocator;
     var f = try Fixture.init(gpa, &.{.ts}, "no-early-exit", kata_no_early_exit);
     defer f.deinit();
@@ -1941,20 +2078,23 @@ test "engine: capture predicate tests optional capture presence" {
     try std.testing.expectEqual(@as(u32, 0), diags[0].range.start.line);
 }
 
-const kata_second_element =
-    \\rule second-element {
-    \\  lang ts
-    \\  match array {
-    \\    child: identifier @match
-    \\  }
-    \\  where {
-    \\    position(@match) == 2
-    \\  }
-    \\  emit @match { message "element {position(@match)} of {siblings(@match)} is flagged" }
-    \\}
-;
-
 test "engine: position measure selects the nth named sibling" {
+    const std = @import("std");
+    const Fixture = @import("../test_fixture.zig").Fixture;
+
+    const kata_second_element =
+        \\rule second-element {
+        \\  lang ts
+        \\  match array {
+        \\    child: identifier @match
+        \\  }
+        \\  where {
+        \\    position(@match) == 2
+        \\  }
+        \\  emit @match { message "element {position(@match)} of {siblings(@match)} is flagged" }
+        \\}
+    ;
+
     const gpa = std.testing.allocator;
     var arena = std.heap.ArenaAllocator.init(gpa);
     defer arena.deinit();
@@ -1969,20 +2109,23 @@ test "engine: position measure selects the nth named sibling" {
     try std.testing.expectEqual(@as(u32, 14), diags[0].range.start.column);
 }
 
-const kata_last_element =
-    \\rule last-element {
-    \\  lang ts
-    \\  match array {
-    \\    child: identifier @match
-    \\  }
-    \\  where {
-    \\    position(@match) == siblings(@match)
-    \\  }
-    \\  emit @match { message "last element" }
-    \\}
-;
-
 test "engine: position equals siblings selects the last named sibling" {
+    const std = @import("std");
+    const Fixture = @import("../test_fixture.zig").Fixture;
+
+    const kata_last_element =
+        \\rule last-element {
+        \\  lang ts
+        \\  match array {
+        \\    child: identifier @match
+        \\  }
+        \\  where {
+        \\    position(@match) == siblings(@match)
+        \\  }
+        \\  emit @match { message "last element" }
+        \\}
+    ;
+
     const gpa = std.testing.allocator;
     var f = try Fixture.init(gpa, &.{.ts}, "last-element", kata_last_element);
     defer f.deinit();
@@ -1997,24 +2140,27 @@ test "engine: position equals siblings selects the last named sibling" {
     try std.testing.expectEqual(@as(u32, 11), diags[1].range.start.column);
 }
 
-const kata_children_constraint =
-    \\rule children-constraint {
-    \\  lang ts
-    \\  match function_declaration @match {
-    \\    body: statement_block {
-    \\      children: return_statement @ret {
-    \\        child: call_expression
-    \\      }
-    \\    }
-    \\  }
-    \\  where {
-    \\    capture(@ret)
-    \\  }
-    \\  emit @match { message "a return calls something" }
-    \\}
-;
-
 test "engine: children relation enforces the nested child pattern" {
+    const std = @import("std");
+    const Fixture = @import("../test_fixture.zig").Fixture;
+
+    const kata_children_constraint =
+        \\rule children-constraint {
+        \\  lang ts
+        \\  match function_declaration @match {
+        \\    body: statement_block {
+        \\      children: return_statement @ret {
+        \\        child: call_expression
+        \\      }
+        \\    }
+        \\  }
+        \\  where {
+        \\    capture(@ret)
+        \\  }
+        \\  emit @match { message "a return calls something" }
+        \\}
+    ;
+
     const gpa = std.testing.allocator;
     var f = try Fixture.init(gpa, &.{.ts}, "children-constraint", kata_children_constraint);
     defer f.deinit();
@@ -2031,21 +2177,24 @@ test "engine: children relation enforces the nested child pattern" {
     try std.testing.expectEqual(@as(u32, 2), diags[1].range.start.line);
 }
 
-const kata_repeated_capture =
-    \\rule repeated-capture {
-    \\  lang ts
-    \\  match binary_expression @match {
-    \\    left: identifier @side
-    \\    right: identifier @side
-    \\  }
-    \\  where {
-    \\    text(@side) == "a"
-    \\  }
-    \\  emit @match { message "left operand is a" }
-    \\}
-;
-
 test "engine: a repeated capture evaluates against its first binding" {
+    const std = @import("std");
+    const Fixture = @import("../test_fixture.zig").Fixture;
+
+    const kata_repeated_capture =
+        \\rule repeated-capture {
+        \\  lang ts
+        \\  match binary_expression @match {
+        \\    left: identifier @side
+        \\    right: identifier @side
+        \\  }
+        \\  where {
+        \\    text(@side) == "a"
+        \\  }
+        \\  emit @match { message "left operand is a" }
+        \\}
+    ;
+
     const gpa = std.testing.allocator;
     var f = try Fixture.init(gpa, &.{.ts}, "repeated-capture", kata_repeated_capture);
     defer f.deinit();
@@ -2060,18 +2209,21 @@ test "engine: a repeated capture evaluates against its first binding" {
     try std.testing.expectEqual(@as(usize, 0), clean.len);
 }
 
-const kata_until_boundary =
-    \\rule until-boundary {
-    \\  lang go
-    \\  match defer_statement @match
-    \\  where {
-    \\    inside @match for_statement until func_literal
-    \\  }
-    \\  emit @match { message "defer in loop" }
-    \\}
-;
-
 test "engine: until bounds inside at the boundary kind" {
+    const std = @import("std");
+    const Fixture = @import("../test_fixture.zig").Fixture;
+
+    const kata_until_boundary =
+        \\rule until-boundary {
+        \\  lang go
+        \\  match defer_statement @match
+        \\  where {
+        \\    inside @match for_statement until func_literal
+        \\  }
+        \\  emit @match { message "defer in loop" }
+        \\}
+    ;
+
     const gpa = std.testing.allocator;
     var arena = std.heap.ArenaAllocator.init(gpa);
     defer arena.deinit();
@@ -2108,6 +2260,10 @@ test "engine: until bounds inside at the boundary kind" {
 }
 
 test "engine: diagnostics carry a rendered fix with the target range" {
+    const std = @import("std");
+    const diagnostic = @import("engine").diagnostic;
+    const Fixture = @import("../test_fixture.zig").Fixture;
+
     const gpa = std.testing.allocator;
     var arena = std.heap.ArenaAllocator.init(gpa);
     defer arena.deinit();
@@ -2141,6 +2297,9 @@ test "engine: diagnostics carry a rendered fix with the target range" {
 }
 
 test "engine: fix applies rules until diagnostics converge" {
+    const std = @import("std");
+    const Fixture = @import("../test_fixture.zig").Fixture;
+
     const gpa = std.testing.allocator;
     var arena = std.heap.ArenaAllocator.init(gpa);
     defer arena.deinit();
@@ -2169,6 +2328,9 @@ test "engine: fix applies rules until diagnostics converge" {
 }
 
 test "engine: identity fixes reach the pass limit without changing source" {
+    const std = @import("std");
+    const Fixture = @import("../test_fixture.zig").Fixture;
+
     const gpa = std.testing.allocator;
     var arena = std.heap.ArenaAllocator.init(gpa);
     defer arena.deinit();
@@ -2194,6 +2356,10 @@ test "engine: identity fixes reach the pass limit without changing source" {
 }
 
 test "engine: fix templates interpolate capture text" {
+    const std = @import("std");
+    const diagnostic = @import("engine").diagnostic;
+    const Fixture = @import("../test_fixture.zig").Fixture;
+
     const gpa = std.testing.allocator;
     var arena = std.heap.ArenaAllocator.init(gpa);
     defer arena.deinit();
@@ -2223,6 +2389,10 @@ test "engine: fix templates interpolate capture text" {
 }
 
 test "engine: suggestions render in order with labels" {
+    const std = @import("std");
+    const diagnostic = @import("engine").diagnostic;
+    const Fixture = @import("../test_fixture.zig").Fixture;
+
     const gpa = std.testing.allocator;
     var arena = std.heap.ArenaAllocator.init(gpa);
     defer arena.deinit();

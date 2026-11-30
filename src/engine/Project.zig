@@ -108,3 +108,56 @@ pub const Project = struct {
         return self.rules.len > 0 or self.fact_rules.len > 0;
     }
 };
+
+test "project reports whether cross-file rules are active" {
+    const project_fixture = @import("engine-test").project;
+    const RuleSet = @import("RuleSet.zig").RuleSet;
+
+    const project_fact_rules = [_]fact_rule.CompiledFactRule{.{
+        .id = "classes-exist",
+        .fact = .class,
+        .predicates = &.{},
+        .message = &.{.{ .literal = "class exists" }},
+    }};
+
+    const gpa = std.testing.allocator;
+    var rule_set: RuleSet = .{ .allocator = gpa };
+    defer rule_set.deinit();
+    var engine = project_fixture.initEngine(&rule_set, &.{});
+    defer engine.deinit();
+
+    var empty = try Project.init(gpa, &engine, &.{});
+    defer empty.deinit();
+    try std.testing.expectEqual(false, empty.hasCrossFileRules());
+
+    var legacy = try Project.init(gpa, &engine, &.{project_fixture.repository_isolation});
+    defer legacy.deinit();
+    try std.testing.expectEqual(true, legacy.hasCrossFileRules());
+
+    engine.compiled_fact = &project_fact_rules;
+    var fact = try Project.init(gpa, &engine, &.{});
+    defer fact.deinit();
+    try std.testing.expectEqual(true, fact.hasCrossFileRules());
+}
+
+test "project analysis disables native rules through project settings" {
+    const project_fixture = @import("engine-test").project;
+    const RuleSet = @import("RuleSet.zig").RuleSet;
+
+    const gpa = std.testing.allocator;
+    var rule_set: RuleSet = .{ .allocator = gpa };
+    defer rule_set.deinit();
+    var engine = project_fixture.initEngine(&rule_set, &.{.{ .lang = null, .id = "repository-isolation", .project = true, .enabled = false }});
+    defer engine.deinit();
+
+    var project = try Project.init(gpa, &engine, &.{project_fixture.repository_isolation});
+    defer project.deinit();
+    try project.replace(project_fixture.user_repository_ts, .ts, "src/user-repository.ts");
+    try project.replace(project_fixture.order_service_ts, .ts, "src/order-service.ts");
+
+    var arena_state = std.heap.ArenaAllocator.init(gpa);
+    defer arena_state.deinit();
+    const violations = try project.diagnostics(arena_state.allocator(), null);
+
+    try std.testing.expectEqual(@as(usize, 0), violations.len);
+}

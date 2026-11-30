@@ -71,3 +71,101 @@ pub const ProjectIndex = struct {
         return true;
     }
 };
+
+test "facts: project index generation tracks fact changes" {
+    const initEngine = @import("engine-test").project.initEngine;
+    const RuleSet = @import("RuleSet.zig").RuleSet;
+
+    const gpa = std.testing.allocator;
+    var rule_set: RuleSet = .{ .allocator = gpa };
+    defer rule_set.deinit();
+    var engine = initEngine(&rule_set, &.{});
+    defer engine.deinit();
+
+    var index = ProjectIndex.init(gpa);
+    defer index.deinit();
+
+    try std.testing.expectEqual(@as(u64, 0), index.generation);
+    try index.put(try engine.extractFacts(gpa, "class A {}", .ts, "src/a.ts"));
+    try std.testing.expectEqual(@as(u64, 1), index.generation);
+    try index.put(try engine.extractFacts(gpa, "class A {}", .ts, "src/a.ts"));
+    try std.testing.expectEqual(@as(u64, 1), index.generation);
+    try index.put(try engine.extractFacts(gpa, "class B {}", .ts, "src/a.ts"));
+    try std.testing.expectEqual(@as(u64, 2), index.generation);
+    try std.testing.expectEqual(true, index.remove("src/a.ts"));
+    try std.testing.expectEqual(@as(u64, 3), index.generation);
+}
+
+test "facts: project index replaces entries by path" {
+    const initEngine = @import("engine-test").project.initEngine;
+    const RuleSet = @import("RuleSet.zig").RuleSet;
+
+    const gpa = std.testing.allocator;
+    var rule_set: RuleSet = .{ .allocator = gpa };
+    defer rule_set.deinit();
+    var engine = initEngine(&rule_set, &.{});
+    defer engine.deinit();
+
+    var index = ProjectIndex.init(gpa);
+    defer index.deinit();
+
+    try index.put(try engine.extractFacts(gpa, "class A {}", .ts, "src/a.ts"));
+    try index.put(try engine.extractFacts(gpa, "class B {}", .ts, "src/a.ts"));
+    try index.put(try engine.extractFacts(gpa, "class C {}", .ts, "src/c.ts"));
+
+    const a = index.get("src/a.ts").?;
+    try std.testing.expectEqual(@as(usize, 1), a.classes.len);
+    try std.testing.expectEqualStrings("B", a.classes[0].name);
+    const c = index.get("src/c.ts").?;
+    try std.testing.expectEqualStrings("C", c.classes[0].name);
+    try std.testing.expectEqual(@as(?*const facts.FileFacts, null), index.get("src/missing.ts"));
+}
+
+test "facts: project index removes an existing entry" {
+    const initEngine = @import("engine-test").project.initEngine;
+    const RuleSet = @import("RuleSet.zig").RuleSet;
+
+    const gpa = std.testing.allocator;
+    var rule_set: RuleSet = .{ .allocator = gpa };
+    defer rule_set.deinit();
+    var engine = initEngine(&rule_set, &.{});
+    defer engine.deinit();
+
+    var index = ProjectIndex.init(gpa);
+    defer index.deinit();
+
+    try index.put(try engine.extractFacts(gpa, "class A {}", .ts, "src/a.ts"));
+
+    try std.testing.expectEqual(true, index.remove("src/a.ts"));
+    try std.testing.expectEqual(@as(?*const facts.FileFacts, null), index.get("src/a.ts"));
+}
+
+test "facts: project index reports a missing removal" {
+    const gpa = std.testing.allocator;
+    var index = ProjectIndex.init(gpa);
+    defer index.deinit();
+
+    try std.testing.expectEqual(false, index.remove("src/missing.ts"));
+}
+
+test "facts: project index reinserts an entry after removal" {
+    const initEngine = @import("engine-test").project.initEngine;
+    const RuleSet = @import("RuleSet.zig").RuleSet;
+
+    const gpa = std.testing.allocator;
+    var rule_set: RuleSet = .{ .allocator = gpa };
+    defer rule_set.deinit();
+    var engine = initEngine(&rule_set, &.{});
+    defer engine.deinit();
+
+    var index = ProjectIndex.init(gpa);
+    defer index.deinit();
+
+    try index.put(try engine.extractFacts(gpa, "class A {}", .ts, "src/a.ts"));
+    try std.testing.expectEqual(true, index.remove("src/a.ts"));
+    try index.put(try engine.extractFacts(gpa, "class B {}", .ts, "src/a.ts"));
+
+    const file = index.get("src/a.ts").?;
+    try std.testing.expectEqual(@as(usize, 1), file.classes.len);
+    try std.testing.expectEqualStrings("B", file.classes[0].name);
+}

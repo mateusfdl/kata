@@ -151,3 +151,44 @@ pub const BaselineMatches = struct {
         std.debug.assert(matched_count == used_count);
     }
 };
+
+test "staged matcher gives an earlier stage priority" {
+    const fixtures = @import("engine-test").baseline_matches;
+
+    const current = [_]fixtures.Finding{
+        .{ .rule = "a", .fingerprint = "exact", .span = "new-a" },
+        .{ .rule = "a", .fingerprint = "", .span = "same" },
+    };
+    const baseline = [_]fixtures.Finding{
+        .{ .rule = "a", .fingerprint = "exact", .span = "same" },
+        .{ .rule = "a", .fingerprint = "other", .span = "same" },
+    };
+    var state = try BaselineMatches.init(std.testing.allocator, current.len, baseline.len);
+    defer state.deinit();
+
+    try std.testing.expectEqual(@as(usize, 1), state.applyStage(&current, &baseline, {}, fixtures.sameFingerprint));
+    try std.testing.expectEqual(@as(usize, 1), state.applyStage(&current, &baseline, {}, fixtures.sameSpan));
+    try std.testing.expectEqualSlices(bool, &.{ true, true }, state.matched);
+    try std.testing.expectEqualSlices(bool, &.{ true, true }, state.used);
+}
+
+test "staged matcher is ordered and one-to-one" {
+    const fixtures = @import("engine-test").baseline_matches;
+
+    const current = [_]fixtures.Finding{
+        .{ .rule = "a", .fingerprint = "", .span = "same" },
+        .{ .rule = "a", .fingerprint = "", .span = "same" },
+        .{ .rule = "a", .fingerprint = "", .span = "same" },
+    };
+    const baseline = [_]fixtures.Finding{
+        .{ .rule = "a", .fingerprint = "", .span = "same" },
+        .{ .rule = "a", .fingerprint = "", .span = "same" },
+    };
+
+    var state = try BaselineMatches.init(std.testing.allocator, current.len, baseline.len);
+    defer state.deinit();
+
+    try std.testing.expectEqual(@as(usize, 2), state.applyStage(&current, &baseline, {}, fixtures.sameSpan));
+    try std.testing.expectEqualSlices(bool, &.{ true, true, false }, state.matched);
+    try std.testing.expectEqualSlices(bool, &.{ true, true }, state.used);
+}

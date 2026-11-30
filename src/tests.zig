@@ -10,15 +10,8 @@ test {
 }
 
 comptime {
-    _ = @import("engine/caps_test.zig");
-    _ = @import("engine/engine_test.zig");
-    _ = @import("engine/dispatch_test.zig");
-    _ = @import("engine/baseline_test.zig");
-    _ = @import("engine/edits_test.zig");
-    _ = @import("engine/fingerprint_test.zig");
-    _ = @import("engine/facts_test.zig");
-    _ = @import("engine/project_rule_test.zig");
-    _ = @import("engine/fact_rule_test.zig");
+    _ = @import("engine/engine_e2e_test.zig");
+    _ = @import("engine/fact_rule_e2e_test.zig");
     _ = @import("cli/app_e2e_test.zig");
     _ = @import("cli/query_e2e_test.zig");
     _ = @import("cli/test_rules_e2e_test.zig");

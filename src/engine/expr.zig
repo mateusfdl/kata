@@ -264,3 +264,157 @@ fn expectClose(tokens: *Tokenizer) ParseError!void {
 
     if (token != .close) return error.MalformedExpression;
 }
+
+test "expr: greater-than compares a measure against a number" {
+    const evalWith = @import("engine-test").expressions.evalWith;
+
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+
+    try std.testing.expectEqual(true, try evalWith(a, "(> (complexity @fn) 15)", .{ .complexity = 16 }));
+    try std.testing.expectEqual(false, try evalWith(a, "(> (complexity @fn) 15)", .{ .complexity = 15 }));
+}
+
+test "expr: all comparison operators" {
+    const evalWith = @import("engine-test").expressions.evalWith;
+
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+
+    try std.testing.expectEqual(true, try evalWith(a, "(>= (nesting @fn) 3)", .{ .nesting = 3 }));
+    try std.testing.expectEqual(false, try evalWith(a, "(>= (nesting @fn) 3)", .{ .nesting = 2 }));
+    try std.testing.expectEqual(true, try evalWith(a, "(< (length @fn) 10)", .{ .length = 9 }));
+    try std.testing.expectEqual(false, try evalWith(a, "(< (length @fn) 10)", .{ .length = 10 }));
+    try std.testing.expectEqual(true, try evalWith(a, "(<= (length @fn) 10)", .{ .length = 10 }));
+    try std.testing.expectEqual(false, try evalWith(a, "(<= (length @fn) 10)", .{ .length = 11 }));
+    try std.testing.expectEqual(true, try evalWith(a, "(= (complexity @fn) 5)", .{ .complexity = 5 }));
+    try std.testing.expectEqual(false, try evalWith(a, "(= (complexity @fn) 5)", .{ .complexity = 6 }));
+    try std.testing.expectEqual(true, try evalWith(a, "(!= (complexity @fn) 5)", .{ .complexity = 6 }));
+    try std.testing.expectEqual(false, try evalWith(a, "(!= (complexity @fn) 5)", .{ .complexity = 5 }));
+}
+
+test "expr: and requires every clause" {
+    const evalWith = @import("engine-test").expressions.evalWith;
+
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+
+    const source = "(and (> (complexity @fn) 10) (> (nesting @fn) 2))";
+    try std.testing.expectEqual(true, try evalWith(a, source, .{ .complexity = 11, .nesting = 3 }));
+    try std.testing.expectEqual(false, try evalWith(a, source, .{ .complexity = 11, .nesting = 2 }));
+    try std.testing.expectEqual(false, try evalWith(a, source, .{ .complexity = 10, .nesting = 3 }));
+}
+
+test "expr: or requires any clause" {
+    const evalWith = @import("engine-test").expressions.evalWith;
+
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+
+    const source = "(or (> (complexity @fn) 10) (> (nesting @fn) 2))";
+    try std.testing.expectEqual(true, try evalWith(a, source, .{ .complexity = 11, .nesting = 0 }));
+    try std.testing.expectEqual(true, try evalWith(a, source, .{ .complexity = 0, .nesting = 3 }));
+    try std.testing.expectEqual(false, try evalWith(a, source, .{ .complexity = 10, .nesting = 2 }));
+}
+
+test "expr: not inverts the inner expression" {
+    const evalWith = @import("engine-test").expressions.evalWith;
+
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+
+    try std.testing.expectEqual(true, try evalWith(a, "(not (> (complexity @fn) 15))", .{ .complexity = 15 }));
+    try std.testing.expectEqual(false, try evalWith(a, "(not (> (complexity @fn) 15))", .{ .complexity = 16 }));
+}
+
+test "expr: nested composition" {
+    const evalWith = @import("engine-test").expressions.evalWith;
+
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+
+    const source = "(and (or (> (complexity @fn) 10) (> (nesting @fn) 3)) (not (< (length @cls) 5)))";
+    try std.testing.expectEqual(true, try evalWith(a, source, .{ .complexity = 11, .nesting = 0, .length = 5 }));
+    try std.testing.expectEqual(false, try evalWith(a, source, .{ .complexity = 11, .nesting = 0, .length = 4 }));
+    try std.testing.expectEqual(false, try evalWith(a, source, .{ .complexity = 10, .nesting = 3, .length = 5 }));
+}
+
+test "expr: missing capture in match fails the comparison" {
+    const evalWith = @import("engine-test").expressions.evalWith;
+
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+
+    try std.testing.expectEqual(false, try evalWith(a, "(> (complexity @fn) 0)", .{ .complexity = 5, .missing_capture = 0 }));
+    try std.testing.expectEqual(true, try evalWith(a, "(not (> (complexity @fn) 0))", .{ .complexity = 5, .missing_capture = 0 }));
+}
+
+test "expr: numbers compare on both sides" {
+    const evalWith = @import("engine-test").expressions.evalWith;
+
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+
+    try std.testing.expectEqual(true, try evalWith(a, "(> 3 2)", .{}));
+    try std.testing.expectEqual(false, try evalWith(a, "(> 2 3)", .{}));
+}
+
+test "expr: text measure compares parsed numeric text" {
+    const evalWith = @import("engine-test").expressions.evalWith;
+
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+
+    try std.testing.expectEqual(true, try evalWith(a, "(> (text @fn) 30000)", .{ .text = 60000 }));
+    try std.testing.expectEqual(false, try evalWith(a, "(> (text @fn) 30000)", .{ .text = 30000 }));
+    try std.testing.expectEqual(false, try evalWith(a, "(> (text @fn) 30000)", .{ .text = null }));
+}
+
+test "expr: params and args measures compare counts" {
+    const evalWith = @import("engine-test").expressions.evalWith;
+
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+
+    try std.testing.expectEqual(true, try evalWith(a, "(> (params @fn) 4)", .{ .params = 5 }));
+    try std.testing.expectEqual(false, try evalWith(a, "(> (params @fn) 4)", .{ .params = 4 }));
+    try std.testing.expectEqual(true, try evalWith(a, "(> (args @fn) 3)", .{ .args = 4 }));
+    try std.testing.expectEqual(false, try evalWith(a, "(> (args @fn) 3)", .{ .args = 3 }));
+}
+
+test "expr: parse errors" {
+    const FakeResolver = @import("engine-test").expressions.FakeResolver;
+
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+
+    const cases = [_]struct { source: []const u8, expected: ParseError }{
+        .{ .source = "", .expected = error.MalformedExpression },
+        .{ .source = "(> (complexity @fn) 15", .expected = error.MalformedExpression },
+        .{ .source = "(> (complexity @fn) 15))", .expected = error.MalformedExpression },
+        .{ .source = "(> (complexity @fn) 15) 1", .expected = error.MalformedExpression },
+        .{ .source = "(> (complexity @fn))", .expected = error.MalformedExpression },
+        .{ .source = "(> (complexity fn) 15)", .expected = error.MalformedExpression },
+        .{ .source = "(and)", .expected = error.MalformedExpression },
+        .{ .source = "(between (complexity @fn) 1 5)", .expected = error.UnknownOperator },
+        .{ .source = "(> (lines @fn) 4)", .expected = error.UnknownMeasure },
+        .{ .source = "(> (complexity @nope) 15)", .expected = error.UnknownCapture },
+        .{ .source = "(> (complexity @fn) lots)", .expected = error.InvalidNumber },
+        .{ .source = "(> (complexity @fn) -1)", .expected = error.InvalidNumber },
+    };
+
+    for (cases) |case| {
+        try std.testing.expectError(case.expected, parse(a, case.source, FakeResolver{}));
+    }
+}

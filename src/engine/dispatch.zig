@@ -126,3 +126,127 @@ fn patternBefore(patterns: []const rule.CompiledPattern, a: usize, b: usize) boo
         .eq => a < b,
     };
 }
+
+test "Table.build orders a shared slot by rule id" {
+    const compiledPattern = @import("engine-test").dispatch.compiledPattern;
+
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var memory = TableMemory.init(a, std.testing.allocator);
+    defer memory.deinit();
+
+    const patterns = [_]rule.CompiledPattern{
+        try compiledPattern(a, "b-rule", .{ .symbol = 7 }),
+        try compiledPattern(a, "a-rule", .{ .symbol = 7 }),
+    };
+
+    const table = try Table.buildWithMemory(&memory, &patterns, 10);
+
+    try std.testing.expectEqual(@as(usize, 10), table.keyCount());
+    try std.testing.expectEqualSlices(usize, &.{ 1, 0 }, table.get(7));
+    try std.testing.expectEqualSlices(usize, &.{}, table.get(0));
+    try std.testing.expectEqualSlices(usize, &.{}, table.get(3));
+}
+
+test "Table.build registers a supertype set in every member slot" {
+    const compiledPattern = @import("engine-test").dispatch.compiledPattern;
+
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var memory = TableMemory.init(a, std.testing.allocator);
+    defer memory.deinit();
+
+    const patterns = [_]rule.CompiledPattern{
+        try compiledPattern(a, "super-rule", .{ .symbols = &.{ 3, 5 } }),
+    };
+
+    const table = try Table.buildWithMemory(&memory, &patterns, 6);
+
+    try std.testing.expectEqualSlices(usize, &.{0}, table.get(3));
+    try std.testing.expectEqualSlices(usize, &.{0}, table.get(5));
+    try std.testing.expectEqualSlices(usize, &.{}, table.get(4));
+}
+
+test "Table.build registers an alternation in each branch slot" {
+    const compiledPattern = @import("engine-test").dispatch.compiledPattern;
+
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var memory = TableMemory.init(a, std.testing.allocator);
+    defer memory.deinit();
+
+    const patterns = [_]rule.CompiledPattern{
+        try compiledPattern(a, "alt-rule", .{ .alternation = &.{
+            .{ .kind = .{ .symbol = 2 } },
+            .{ .kind = .{ .symbol = 9 } },
+        } }),
+    };
+
+    const table = try Table.buildWithMemory(&memory, &patterns, 12);
+
+    try std.testing.expectEqualSlices(usize, &.{0}, table.get(2));
+    try std.testing.expectEqualSlices(usize, &.{0}, table.get(9));
+}
+
+test "PatternIndex dispatches only eligible patterns in static order" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    var memory = TableMemory.init(arena.allocator(), std.testing.allocator);
+    defer memory.deinit();
+
+    const patterns = [_]query.Pattern{
+        .{ .kind = .{ .symbol = 3 } },
+        .{ .kind = .{ .symbol = 7 } },
+        .{ .kind = .{ .alternation = &.{
+            .{ .kind = .{ .symbol = 3 } },
+            .{ .kind = .{ .symbol = 5 } },
+        } } },
+    };
+    const index = try PatternIndex.buildWithMemory(
+        &memory,
+        &patterns,
+        8,
+    );
+
+    try std.testing.expectEqualSlices(usize, &.{ 0, 2 }, index.get(3));
+    try std.testing.expectEqualSlices(usize, &.{2}, index.get(5));
+    try std.testing.expectEqualSlices(usize, &.{1}, index.get(7));
+    try std.testing.expectEqualSlices(usize, &.{}, index.get(4));
+}
+
+test "PatternIndex supports more than u16 pattern indexes" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    var memory = TableMemory.init(arena.allocator(), std.testing.allocator);
+    defer memory.deinit();
+
+    const pattern_count: usize = @as(usize, std.math.maxInt(u16)) + 2;
+    const patterns = try arena.allocator().alloc(query.Pattern, pattern_count);
+    for (patterns) |*pattern| pattern.* = .{ .kind = .{ .symbol = 1 } };
+
+    const index = try PatternIndex.buildWithMemory(&memory, patterns, 2);
+
+    try std.testing.expectEqual(@as(usize, pattern_count), index.get(1).len);
+    for (index.get(1), 0..) |pattern_index, expected| {
+        try std.testing.expectEqual(expected, pattern_index);
+    }
+}
+
+test "Table.build propagates an underivable pattern" {
+    const compiledPattern = @import("engine-test").dispatch.compiledPattern;
+
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var memory = TableMemory.init(a, std.testing.allocator);
+    defer memory.deinit();
+
+    const patterns = [_]rule.CompiledPattern{
+        try compiledPattern(a, "broken", .{ .alternation = &.{} }),
+    };
+
+    try std.testing.expectError(error.EmptyRootKinds, Table.buildWithMemory(&memory, &patterns, 4));
+}

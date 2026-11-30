@@ -297,3 +297,299 @@ fn hasContainer(containers: []const Container, entry: Container) bool {
 
     return false;
 }
+
+test "metric: ts table classifies decision points by kind" {
+    const tsId = @import("engine-test").metrics.tsId;
+
+    const gpa = std.testing.allocator;
+    const table = try family_mod.of(.ts_family).buildMetricTable(gpa);
+    defer gpa.free(table);
+
+    try std.testing.expectEqual(MetricKind.branch, table[tsId("if_statement")].?);
+    try std.testing.expectEqual(MetricKind.function, table[tsId("arrow_function")].?);
+    try std.testing.expectEqual(MetricKind.function, table[tsId("method_definition")].?);
+    try std.testing.expectEqual(MetricKind.ternary, table[tsId("ternary_expression")].?);
+    try std.testing.expectEqual(MetricKind.loop, table[tsId("while_statement")].?);
+    try std.testing.expectEqual(MetricKind.loop, table[tsId("for_in_statement")].?);
+    try std.testing.expectEqual(MetricKind.switch_stmt, table[tsId("switch_statement")].?);
+    try std.testing.expectEqual(MetricKind.case, table[tsId("switch_case")].?);
+    try std.testing.expectEqual(MetricKind.catch_clause, table[tsId("catch_clause")].?);
+    try std.testing.expectEqual(MetricKind.bool_op, table[tsId("binary_expression")].?);
+    try std.testing.expectEqual(@as(?MetricKind, null), table[tsId("identifier")]);
+}
+
+test "metric: tsx-only kinds share the ts_family table" {
+    const tsId = @import("engine-test").metrics.tsId;
+
+    const gpa = std.testing.allocator;
+    const table = try family_mod.of(.ts_family).buildMetricTable(gpa);
+    defer gpa.free(table);
+
+    try std.testing.expectEqual(MetricKind.branch, table[tsId("if_statement")].?);
+    try std.testing.expectEqual(MetricKind.function, table[tsId("arrow_function")].?);
+    try std.testing.expectEqual(@as(?MetricKind, null), table[tsId("jsx_element")]);
+}
+
+test "metric: go table classifies decision points by kind" {
+    const goId = @import("engine-test").metrics.goId;
+
+    const gpa = std.testing.allocator;
+    const table = try family_mod.of(.go).buildMetricTable(gpa);
+    defer gpa.free(table);
+
+    try std.testing.expectEqual(MetricKind.function, table[goId("method_declaration")].?);
+    try std.testing.expectEqual(MetricKind.function, table[goId("func_literal")].?);
+    try std.testing.expectEqual(MetricKind.branch, table[goId("if_statement")].?);
+    try std.testing.expectEqual(MetricKind.loop, table[goId("for_statement")].?);
+    try std.testing.expectEqual(MetricKind.switch_stmt, table[goId("expression_switch_statement")].?);
+    try std.testing.expectEqual(MetricKind.switch_stmt, table[goId("select_statement")].?);
+    try std.testing.expectEqual(MetricKind.case, table[goId("communication_case")].?);
+    try std.testing.expectEqual(MetricKind.bool_op, table[goId("binary_expression")].?);
+    try std.testing.expectEqual(@as(?MetricKind, null), table[goId("identifier")]);
+}
+
+test "metric: zig table classifies decision points by kind" {
+    const zigId = @import("engine-test").metrics.zigId;
+
+    const gpa = std.testing.allocator;
+    const table = try family_mod.of(.zig).buildMetricTable(gpa);
+    defer gpa.free(table);
+
+    try std.testing.expectEqual(MetricKind.function, table[zigId("function_declaration")].?);
+    try std.testing.expectEqual(MetricKind.function, table[zigId("test_declaration")].?);
+    try std.testing.expectEqual(MetricKind.branch, table[zigId("if_statement")].?);
+    try std.testing.expectEqual(MetricKind.ternary, table[zigId("if_expression")].?);
+    try std.testing.expectEqual(MetricKind.loop, table[zigId("while_statement")].?);
+    try std.testing.expectEqual(MetricKind.loop, table[zigId("for_statement")].?);
+    try std.testing.expectEqual(MetricKind.switch_stmt, table[zigId("switch_expression")].?);
+    try std.testing.expectEqual(MetricKind.case, table[zigId("switch_case")].?);
+    try std.testing.expectEqual(MetricKind.catch_clause, table[zigId("catch_expression")].?);
+    try std.testing.expectEqual(MetricKind.bool_op, table[zigId("binary_expression")].?);
+    try std.testing.expectEqual(@as(?MetricKind, null), table[zigId("identifier")]);
+    try std.testing.expectEqual(@as(?MetricKind, null), table[zigId("try_expression")]);
+    try std.testing.expectEqual(@as(?MetricKind, null), table[zigId("null_coercion_expression")]);
+}
+
+test "metric: bool-op refinement counts only logical binary operators in zig" {
+    const collectBinary = @import("engine-test").metrics.collectBinary;
+    const test_tree = @import("test_tree.zig");
+
+    const gpa = std.testing.allocator;
+    var compiled = try compile(gpa, .zig);
+    defer compiled.deinit(gpa);
+
+    var t = test_tree.build(gpa, .zig, "fn f(a: bool, b: u32, c: ?u32) void { _ = a and a; _ = a or a; _ = b + b; _ = c orelse 0; }");
+    defer t.deinit(gpa);
+
+    var binaries: std.ArrayList(Node) = .empty;
+    defer binaries.deinit(gpa);
+    try collectBinary(t.root(), &binaries, gpa);
+
+    try std.testing.expectEqual(@as(usize, 4), binaries.items.len);
+    for (binaries.items) |bin| {
+        const op = bin.childByFieldName("operator").?.kind();
+        const result = classify(&compiled, bin);
+        if (std.mem.eql(u8, op, "+")) {
+            try std.testing.expectEqual(@as(?MetricKind, null), result);
+        } else {
+            try std.testing.expectEqual(MetricKind.bool_op, result.?);
+        }
+    }
+}
+
+test "metric: zig complexity and nesting" {
+    const firstOfKind = @import("engine-test").metrics.firstOfKind;
+    const test_tree = @import("test_tree.zig");
+
+    const gpa = std.testing.allocator;
+    const source =
+        \\fn f(a: bool, b: bool) u32 {
+        \\    if (a and b) {
+        \\        while (a) {
+        \\            if (b or a) {}
+        \\        }
+        \\    }
+        \\    const x: u32 = if (a) 1 else 2;
+        \\    switch (x) {
+        \\        1 => {},
+        \\        2 => {},
+        \\        else => {},
+        \\    }
+        \\    const y = g() catch 0;
+        \\    for (0..3) |_| {}
+        \\    const z: ?u32 = null;
+        \\    return z orelse y;
+        \\}
+    ;
+    var t = test_tree.build(gpa, .zig, source);
+    defer t.deinit(gpa);
+
+    var compiled = try compile(gpa, .zig);
+    defer compiled.deinit(gpa);
+    const function = firstOfKind(t.root(), "function_declaration").?;
+    var analysis = try analyze(gpa, &compiled, function);
+    defer analysis.deinit();
+
+    try std.testing.expectEqual(Measures{ .complexity = 13, .nesting = 3 }, try analysis.measures());
+}
+
+test "metric: zig params and args" {
+    const firstOfKind = @import("engine-test").metrics.firstOfKind;
+    const test_tree = @import("test_tree.zig");
+
+    const gpa = std.testing.allocator;
+
+    var params_tree = test_tree.build(gpa, .zig, "fn f(self: *Self, a: u32, comptime T: type, args: anytype) void {}");
+    defer params_tree.deinit(gpa);
+    const params_function = firstOfKind(params_tree.root(), "function_declaration").?;
+    try std.testing.expectEqual(@as(?u32, 4), paramsOf(params_function, .zig));
+
+    var no_params_tree = test_tree.build(gpa, .zig, "fn g() void {}");
+    defer no_params_tree.deinit(gpa);
+    const no_params_function = firstOfKind(no_params_tree.root(), "function_declaration").?;
+    try std.testing.expectEqual(@as(?u32, 0), paramsOf(no_params_function, .zig));
+
+    var args_tree = test_tree.build(gpa, .zig, "const x = foo(1, 2, 3);");
+    defer args_tree.deinit(gpa);
+    const args_call = firstOfKind(args_tree.root(), "call_expression").?;
+    try std.testing.expectEqual(@as(?u32, 3), argsOf(args_call, .zig));
+
+    var no_args_tree = test_tree.build(gpa, .zig, "const x = foo();");
+    defer no_args_tree.deinit(gpa);
+    const no_args_call = firstOfKind(no_args_tree.root(), "call_expression").?;
+    try std.testing.expectEqual(@as(?u32, 0), argsOf(no_args_call, .zig));
+
+    var import_tree = test_tree.build(gpa, .zig, "const std = @import(\"std\");");
+    defer import_tree.deinit(gpa);
+    const import = firstOfKind(import_tree.root(), "builtin_function").?;
+    try std.testing.expectEqual(@as(?u32, 1), argsOf(import, .zig));
+
+    var panic_tree = test_tree.build(gpa, .zig, "fn f() void { @panic(\"x\"); }");
+    defer panic_tree.deinit(gpa);
+    const panic = firstOfKind(panic_tree.root(), "builtin_function").?;
+    try std.testing.expectEqual(@as(?u32, 1), argsOf(panic, .zig));
+}
+
+test "metric: bool-op refinement counts only logical binary operators in ts" {
+    const collectBinary = @import("engine-test").metrics.collectBinary;
+    const test_tree = @import("test_tree.zig");
+
+    const gpa = std.testing.allocator;
+    var compiled = try compile(gpa, .ts_family);
+    defer compiled.deinit(gpa);
+
+    var t = test_tree.build(gpa, .ts, "const x = a && b || (c ?? d); const y = a + b;");
+    defer t.deinit(gpa);
+
+    var binaries: std.ArrayList(Node) = .empty;
+    defer binaries.deinit(gpa);
+    try collectBinary(t.root(), &binaries, gpa);
+
+    var logical: usize = 0;
+    var arithmetic: usize = 0;
+    for (binaries.items) |bin| {
+        const op = bin.childByFieldName("operator").?.kind();
+        const result = classify(&compiled, bin);
+        if (std.mem.eql(u8, op, "+")) {
+            arithmetic += 1;
+            try std.testing.expectEqual(@as(?MetricKind, null), result);
+        } else {
+            logical += 1;
+            try std.testing.expectEqual(MetricKind.bool_op, result.?);
+        }
+    }
+    try std.testing.expectEqual(@as(usize, 3), logical);
+    try std.testing.expectEqual(@as(usize, 1), arithmetic);
+}
+
+test "metric: bool-op refinement counts only logical binary operators in go" {
+    const collectBinary = @import("engine-test").metrics.collectBinary;
+    const test_tree = @import("test_tree.zig");
+
+    const gpa = std.testing.allocator;
+    var compiled = try compile(gpa, .go);
+    defer compiled.deinit(gpa);
+
+    var t = test_tree.build(gpa, .go, "package main\nfunc f(a bool, b int) {\n\t_ = a && a\n\t_ = b + b\n}\n");
+    defer t.deinit(gpa);
+
+    var binaries: std.ArrayList(Node) = .empty;
+    defer binaries.deinit(gpa);
+    try collectBinary(t.root(), &binaries, gpa);
+
+    try std.testing.expectEqual(@as(usize, 2), binaries.items.len);
+    for (binaries.items) |bin| {
+        const op = bin.childByFieldName("operator").?.kind();
+        const result = classify(&compiled, bin);
+        if (std.mem.eql(u8, op, "&&")) {
+            try std.testing.expectEqual(MetricKind.bool_op, result.?);
+        } else {
+            try std.testing.expectEqual(@as(?MetricKind, null), result);
+        }
+    }
+}
+
+test "metric: params preserves ts single-parameter fields" {
+    const firstOfKind = @import("engine-test").metrics.firstOfKind;
+    const test_tree = @import("test_tree.zig");
+
+    const gpa = std.testing.allocator;
+    var t = test_tree.build(gpa, .ts, "const f = value => value;");
+    defer t.deinit(gpa);
+
+    const arrow = firstOfKind(t.root(), "arrow_function").?;
+    try std.testing.expectEqual(@as(?u32, 1), paramsOf(arrow, .ts_family));
+}
+
+test "metric: ts args count exact values" {
+    const firstOfKind = @import("engine-test").metrics.firstOfKind;
+    const test_tree = @import("test_tree.zig");
+
+    const gpa = std.testing.allocator;
+    var t = test_tree.build(gpa, .ts, "foo(1, 2);");
+    defer t.deinit(gpa);
+
+    const call = firstOfKind(t.root(), "call_expression").?;
+    try std.testing.expectEqual(@as(?u32, 2), argsOf(call, .ts_family));
+}
+
+test "metric: go args count exact values" {
+    const firstOfKind = @import("engine-test").metrics.firstOfKind;
+    const test_tree = @import("test_tree.zig");
+
+    const gpa = std.testing.allocator;
+    var t = test_tree.build(gpa, .go, "package main\nfunc init() { f(a, b, c) }\n");
+    defer t.deinit(gpa);
+
+    const call = firstOfKind(t.root(), "call_expression").?;
+    try std.testing.expectEqual(@as(?u32, 3), argsOf(call, .go));
+}
+
+test "metric: ts nullish coalescing increases complexity" {
+    const test_tree = @import("test_tree.zig");
+
+    const gpa = std.testing.allocator;
+    var t = test_tree.build(gpa, .ts, "function f(a, b) { return a ?? b; }");
+    defer t.deinit(gpa);
+
+    var compiled = try compile(gpa, .ts_family);
+    defer compiled.deinit(gpa);
+    var analysis = try analyze(gpa, &compiled, t.root().namedChild(0).?);
+    defer analysis.deinit();
+
+    try std.testing.expectEqual(Measures{ .complexity = 2, .nesting = 0 }, try analysis.measures());
+}
+
+test "metric: classify tolerates error nodes without indexing out of range" {
+    const walkClassifyAll = @import("engine-test").metrics.walkClassifyAll;
+    const test_tree = @import("test_tree.zig");
+
+    const gpa = std.testing.allocator;
+    var compiled = try compile(gpa, .ts_family);
+    defer compiled.deinit(gpa);
+
+    var t = test_tree.build(gpa, .ts, "function (");
+    defer t.deinit(gpa);
+
+    walkClassifyAll(t.root(), &compiled);
+}

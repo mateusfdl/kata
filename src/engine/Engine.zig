@@ -742,3 +742,173 @@ fn enclosingContext(allocator: std.mem.Allocator, node: Node, source: []const u8
 
     return context;
 }
+
+test "engine reports an underivable rule as a compile failure on every attempt" {
+    const brokenCompileLang = @import("engine-test").dispatch.brokenCompileLang;
+    const compileNoFacts = @import("engine-test").compiler.compileNoFacts;
+
+    const gpa = std.testing.allocator;
+
+    var rule_set: RuleSet = .{ .allocator = gpa };
+    defer rule_set.deinit();
+
+    var engine = Engine.init(gpa, &rule_set, .{
+        .compileLang = brokenCompileLang,
+        .compileFacts = compileNoFacts,
+    }, &.{});
+    defer engine.deinit();
+
+    var out: std.Io.Writer.Allocating = .init(gpa);
+    defer out.deinit();
+
+    try std.testing.expectEqual(false, try engine.prewarmOrReport("kata", &out.writer));
+    try std.testing.expectEqualStrings("kata: rule ts/broken: cannot derive root kinds\n", out.written());
+
+    var retry_out: std.Io.Writer.Allocating = .init(gpa);
+    defer retry_out.deinit();
+
+    try std.testing.expectEqual(false, try engine.prewarmOrReport("kata", &retry_out.writer));
+    try std.testing.expectEqualStrings("kata: rule ts/broken: cannot derive root kinds\n", retry_out.written());
+}
+
+test "metric cache: two rules reuse one node analysis across scratch resets" {
+    const expr = @import("expr.zig");
+    const test_tree = @import("test_tree.zig");
+
+    const gpa = std.testing.allocator;
+    const source = "function f(a) { if (a) { for (;;) { a(); } } }";
+    var tree = test_tree.build(gpa, .ts, source);
+    defer tree.deinit(gpa);
+    var compiled = try metric.compile(gpa, tree.lang.family());
+    defer compiled.deinit(gpa);
+    var cache = try MetricCache.init(gpa, tree.root());
+    defer cache.deinit();
+
+    const complexity: expr.Expr = .{ .compare = .{
+        .op = .eq,
+        .left = .{ .measure = .{ .measure = .complexity, .capture_id = 0 } },
+        .right = .{ .number = 3 },
+    } };
+    const nesting: expr.Expr = .{ .compare = .{
+        .op = .eq,
+        .left = .{ .measure = .{ .measure = .nesting, .capture_id = 0 } },
+        .right = .{ .number = 2 },
+    } };
+    var complexity_predicates = [_]rule.Predicate{.{ .where = &complexity }};
+    var nesting_predicates = [_]rule.Predicate{.{ .where = &nesting }};
+    var patterns = [_]rule.CompiledPattern{
+        .{
+            .pattern = .{ .kind = .{ .symbol = tree.sym("function_declaration") }, .capture = 0 },
+            .capture_count = 1,
+            .match_capture_id = 0,
+            .meta = .{
+                .predicates = &complexity_predicates,
+                .message = .{ .plain = "complexity" },
+                .rule_id = "complexity-rule",
+            },
+        },
+        .{
+            .pattern = .{ .kind = .{ .symbol = tree.sym("function_declaration") }, .capture = 0 },
+            .capture_count = 1,
+            .match_capture_id = 0,
+            .meta = .{
+                .predicates = &nesting_predicates,
+                .message = .{ .plain = "nesting" },
+                .rule_id = "nesting-rule",
+            },
+        },
+    };
+    const arena = try OwnedArena.create(gpa);
+    var compiled_rule: rule.CompiledRule = .{
+        .patterns = &patterns,
+        .needs_measures = true,
+        .arena = arena,
+    };
+    defer compiled_rule.deinit();
+    compiled_rule.dispatch = try dispatch.Table.build(
+        arena.allocator(),
+        gpa,
+        &patterns,
+        family_mod.of(.ts_family).kind_count,
+    );
+    var diagnostics: std.ArrayList(diagnostic.Diagnostic) = .empty;
+    defer diagnostics.deinit(gpa);
+
+    try runRule(gpa, &compiled_rule, .{
+        .allocator = gpa,
+        .source = source,
+        .root = tree.root(),
+        .metric = .{
+            .allocator = gpa,
+            .compiled = &compiled,
+            .fam = tree.lang.family(),
+            .cache = &cache,
+        },
+    }, .ts, &.{}, null, &diagnostics);
+
+    try std.testing.expectEqual(@as(usize, 2), diagnostics.items.len);
+    try std.testing.expectEqual(@as(usize, 1), cache.analysisCount());
+}
+
+test "rule_compiler: engine compiles only the linted language, lazily and once" {
+    const FakeCompiler = @import("engine-test").compiler.FakeCompiler;
+
+    const gpa = std.testing.allocator;
+    var rule_set: RuleSet = .{ .allocator = gpa };
+    defer rule_set.deinit();
+
+    var engine = Engine.init(gpa, &rule_set, FakeCompiler.init(.none), &.{});
+    defer engine.deinit();
+
+    const first = try engine.lint(gpa, "const x = 1;\n", .ts, null);
+    defer gpa.free(first);
+    const second = try engine.lint(gpa, "const y = 2;\n", .ts, null);
+    defer gpa.free(second);
+
+    try std.testing.expectEqual(@as(u32, 1), FakeCompiler.calls.get(.ts));
+    try std.testing.expectEqual(@as(u32, 0), FakeCompiler.calls.get(.tsx));
+    try std.testing.expectEqual(@as(u32, 0), FakeCompiler.calls.get(.go));
+}
+
+test "rule_compiler: a populated compile diagnostic is reported, not propagated" {
+    const FakeCompiler = @import("engine-test").compiler.FakeCompiler;
+
+    const gpa = std.testing.allocator;
+    var rule_set: RuleSet = .{ .allocator = gpa };
+    defer rule_set.deinit();
+
+    var engine = Engine.init(gpa, &rule_set, FakeCompiler.init(.fail), &.{});
+    defer engine.deinit();
+
+    var out: std.Io.Writer.Allocating = .init(gpa);
+    defer out.deinit();
+
+    const ready = try engine.prewarmOrReport("kata", &out.writer);
+    try std.testing.expect(!ready);
+    try std.testing.expectEqualStrings("kata: rule ts/boom-rule: boom\n", out.written());
+
+    var retry_out: std.Io.Writer.Allocating = .init(gpa);
+    defer retry_out.deinit();
+    try std.testing.expectEqual(false, try engine.prewarmOrReport("kata", &retry_out.writer));
+    try std.testing.expectEqual(@as(u32, 1), FakeCompiler.calls.get(.ts));
+}
+
+test "rule_compiler: an empty compile diagnostic propagates the underlying error" {
+    const FakeCompiler = @import("engine-test").compiler.FakeCompiler;
+
+    const gpa = std.testing.allocator;
+    var rule_set: RuleSet = .{ .allocator = gpa };
+    defer rule_set.deinit();
+
+    var engine = Engine.init(gpa, &rule_set, FakeCompiler.init(.oom), &.{});
+    defer engine.deinit();
+
+    var out: std.Io.Writer.Allocating = .init(gpa);
+    defer out.deinit();
+
+    try std.testing.expectError(error.OutOfMemory, engine.prewarmOrReport("kata", &out.writer));
+
+    FakeCompiler.mode = .none;
+    try std.testing.expectEqual(true, try engine.prewarmOrReport("kata", &out.writer));
+    try std.testing.expectEqual(@as(u32, 2), FakeCompiler.calls.get(.ts));
+}

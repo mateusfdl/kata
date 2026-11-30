@@ -78,3 +78,21 @@ pub const MetricCache = struct {
         self.analysis_count += 1;
     }
 };
+
+test "metric cache: one analysis provides complexity and nesting" {
+    const test_tree = @import("test_tree.zig");
+
+    const gpa = std.testing.allocator;
+    const source = "function f(a) { if (a) { for (;;) { a(); } } }";
+    var tree = test_tree.build(gpa, .ts, source);
+    defer tree.deinit(gpa);
+    var compiled = try metric.compile(gpa, tree.lang.family());
+    defer compiled.deinit(gpa);
+    var cache = try MetricCache.init(gpa, tree.root());
+    defer cache.deinit();
+
+    const function = tree.root().namedChild(0).?;
+    try std.testing.expectEqual(@as(u32, 3), try cache.complexity(gpa, &compiled, function));
+    try std.testing.expectEqual(@as(u32, 2), try cache.nesting(gpa, &compiled, function));
+    try std.testing.expectEqual(@as(usize, 1), cache.analysisCount());
+}

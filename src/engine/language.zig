@@ -134,3 +134,47 @@ fn resolveFromFilename(filename: []const u8) Resolution {
 
     return .{ .unknown_extension = ext };
 }
+
+test "Name.fromString / toString round-trip" {
+    try std.testing.expectEqual(@as(?Name, .ts), Name.fromString("ts"));
+    try std.testing.expectEqual(@as(?Name, .tsx), Name.fromString("tsx"));
+    try std.testing.expectEqual(@as(?Name, .go), Name.fromString("go"));
+    try std.testing.expectEqual(@as(?Name, .zig), Name.fromString("zig"));
+    try std.testing.expectEqual(@as(?Name, null), Name.fromString("python"));
+
+    try std.testing.expectEqualStrings("ts", Name.toString(.ts));
+    try std.testing.expectEqualStrings("tsx", Name.toString(.tsx));
+    try std.testing.expectEqualStrings("go", Name.toString(.go));
+    try std.testing.expectEqualStrings("zig", Name.toString(.zig));
+}
+
+test "grammar resolves distinct pointers per language" {
+    const a = grammar(.ts);
+    const b = grammar(.ts);
+    try std.testing.expect(a == b);
+
+    const c = grammar(.tsx);
+    try std.testing.expect(a != c);
+
+    const d = grammar(.go);
+    try std.testing.expect(c != d);
+
+    const e = grammar(.zig);
+    try std.testing.expect(d != e);
+}
+
+test "supported lists name every language" {
+    try std.testing.expectEqualStrings("ts, tsx, go, or zig", supported_list);
+    try std.testing.expectEqualStrings("ts|tsx|go|zig", pipe_list);
+}
+
+test "family collapses ts and tsx into ts_family" {
+    try std.testing.expectEqual(family_mod.Family.ts_family, Name.ts.family());
+    try std.testing.expectEqual(family_mod.Family.ts_family, Name.tsx.family());
+    try std.testing.expectEqual(family_mod.Family.go, Name.go.family());
+    try std.testing.expectEqual(family_mod.Family.zig, Name.zig.family());
+}
+
+test "Name.fromExtension resolves zig" {
+    try std.testing.expectEqual(@as(?Name, .zig), Name.fromExtension(".zig"));
+}

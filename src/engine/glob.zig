@@ -55,3 +55,55 @@ fn matchStarStar(rest: []const u8, text: []const u8) bool {
         i += 1;
     }
 }
+
+test "glob: literal path matches exactly" {
+    try std.testing.expect(match("foo.go", "foo.go"));
+    try std.testing.expect(!match("foo.go", "foo.gox"));
+    try std.testing.expect(!match("foo.go", "bar.go"));
+}
+
+test "glob: single star is segment-bounded" {
+    try std.testing.expect(match("*.go", "a.go"));
+    try std.testing.expect(match("*_test.go", "foo_test.go"));
+    try std.testing.expect(!match("*.go", "src/a.go"));
+    try std.testing.expect(!match("*_test.go", "pkg/foo_test.go"));
+}
+
+test "glob: star matches empty run" {
+    try std.testing.expect(match("foo*.go", "foo.go"));
+    try std.testing.expect(match("*foo.go", "foo.go"));
+}
+
+test "glob: question mark matches one non-slash char" {
+    try std.testing.expect(match("a?c.go", "abc.go"));
+    try std.testing.expect(!match("a?c.go", "ac.go"));
+    try std.testing.expect(!match("a?c", "a/c"));
+}
+
+test "glob: double star spans segments" {
+    try std.testing.expect(match("**/vendor", "vendor"));
+    try std.testing.expect(match("**/vendor", "a/b/vendor"));
+    try std.testing.expect(match("**/*_test.go", "foo_test.go"));
+    try std.testing.expect(match("**/*_test.go", "a/b/foo_test.go"));
+    try std.testing.expect(match("src/**/foo.go", "src/a/b/foo.go"));
+    try std.testing.expect(match("src/**/foo.go", "src/foo.go"));
+}
+
+test "glob: trailing slash is a directory prefix" {
+    try std.testing.expect(match("vendor/", "vendor/x.go"));
+    try std.testing.expect(match("vendor/", "vendor/a/b.go"));
+    try std.testing.expect(!match("vendor/", "vendor"));
+    try std.testing.expect(!match("vendor/", "src/vendor/x.go"));
+    try std.testing.expect(!match("vendor/", "vendored/x.go"));
+}
+
+test "glob: double-star directory prefix matches any depth" {
+    try std.testing.expect(match("**/vendor/", "vendor/x.go"));
+    try std.testing.expect(match("**/vendor/", "a/vendor/b.go"));
+    try std.testing.expect(!match("**/vendor/", "a/vendored/b.go"));
+}
+
+test "glob: empty pattern never matches" {
+    try std.testing.expect(!match("", "foo.go"));
+    try std.testing.expect(!match("", ""));
+}

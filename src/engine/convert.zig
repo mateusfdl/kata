@@ -109,3 +109,90 @@ pub fn build(
 fn remap(table: []const u16, id: u16) u16 {
     return if (id < table.len) table[id] else 0;
 }
+
+test "convert: clones a ts tree node-for-node" {
+    const expectClone = @import("engine-test").convert.expectClone;
+
+    try expectClone(.ts,
+        \\const x = "héllo";
+        \\function f(a, b) { return a && b ? a : b; }
+        \\
+    );
+}
+
+test "convert: clones a tsx tree node-for-node" {
+    const expectClone = @import("engine-test").convert.expectClone;
+
+    try expectClone(.tsx,
+        \\const el = <div className={y}>{z}</div>;
+        \\function g<T>(a: T): T { return a; }
+        \\
+    );
+}
+
+test "convert: clones a go tree node-for-node" {
+    const expectClone = @import("engine-test").convert.expectClone;
+
+    try expectClone(.go,
+        \\package main
+        \\
+        \\func f(a, b int) int {
+        \\    if a && b > 0 {
+        \\        return a
+        \\    }
+        \\    return b
+        \\}
+        \\
+    );
+}
+
+test "convert: node ending at EOF without a trailing newline" {
+    const expectClone = @import("engine-test").convert.expectClone;
+
+    try expectClone(.ts, "const y = 1;");
+}
+
+test "convert: syntax error funnels ERROR to kata kind 0 without panic" {
+    const parse = @import("engine-test").convert.parse;
+    const language = @import("language.zig");
+    const parse_mod = @import("parse.zig");
+
+    const grammar = language.grammar(.ts);
+    const source = "class {";
+    const tree = parse(grammar, source);
+    defer tree.destroy();
+
+    const kinds = try parse_mod.buildKinds(.ts_family, grammar, std.testing.allocator);
+    defer std.testing.allocator.free(kinds.kind_remap);
+    defer std.testing.allocator.free(kinds.field_remap);
+
+    var cloned = try build(.ts_family, kinds.kind_remap, kinds.field_remap, tree.rootNode(), source, std.testing.allocator);
+    defer cloned.deinit(std.testing.allocator);
+
+    var saw_error = false;
+    for (cloned.nodes) |n| {
+        if (n.kind == 0) saw_error = true;
+    }
+    try std.testing.expect(saw_error);
+}
+
+test "convert: empty source is a single childless root" {
+    const parse = @import("engine-test").convert.parse;
+    const language = @import("language.zig");
+    const parse_mod = @import("parse.zig");
+
+    const grammar = language.grammar(.ts);
+    const tree = parse(grammar, "");
+    defer tree.destroy();
+
+    const kinds = try parse_mod.buildKinds(.ts_family, grammar, std.testing.allocator);
+    defer std.testing.allocator.free(kinds.kind_remap);
+    defer std.testing.allocator.free(kinds.field_remap);
+
+    var cloned = try build(.ts_family, kinds.kind_remap, kinds.field_remap, tree.rootNode(), "", std.testing.allocator);
+    defer cloned.deinit(std.testing.allocator);
+
+    try std.testing.expectEqual(@as(usize, 1), cloned.nodes.len);
+    try std.testing.expectEqual(ast.no_parent, cloned.nodes[0].parent);
+    try std.testing.expectEqual(@as(ast.NodeIndex, 1), cloned.nodes[0].subtree_end);
+}

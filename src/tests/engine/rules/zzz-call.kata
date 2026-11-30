@@ -1,0 +1,5 @@
+rule zzz-call {
+  lang ts
+  match call_expression @match
+  emit @match { message "call" }
+}

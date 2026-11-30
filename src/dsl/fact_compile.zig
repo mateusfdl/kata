@@ -727,7 +727,9 @@ test "fact compile: compiles the repository isolation rule" {
     const rules = try compileProject(arena_state.allocator(), repository_isolation_kata);
 
     try std.testing.expectEqual(@as(usize, 1), rules.len);
+
     const compiled = rules[0];
+
     try std.testing.expectEqualStrings("repository-isolation", compiled.id);
     try std.testing.expectEqual(fact_rule.FactKind.call, compiled.fact);
     try std.testing.expectEqual(@as(usize, 2), compiled.predicates.len);
@@ -779,8 +781,11 @@ test "fact compile: compiled output survives parse arena reset" {
     const compiled = try compileRaws(output.allocator(), parse_arena.allocator(), &raws, &diag);
     const generation = parse_arena.generation();
     parse_arena.reset();
+
     std.debug.assert(parse_arena.generation() == generation + 1);
+
     const overwritten = try parse_arena.allocator().alloc(u8, repository_isolation_kata.len * 8);
+
     @memset(overwritten, 0xa5);
 
     try std.testing.expectEqual(@as(usize, 1), compiled.len);
@@ -816,7 +821,9 @@ test "fact compile: compiles the import boundary rule" {
     const rules = try compileProject(arena_state.allocator(), import_boundary_kata);
 
     try std.testing.expectEqual(@as(usize, 1), rules.len);
+
     const compiled = rules[0];
+
     try std.testing.expectEqual(fact_rule.FactKind.import, compiled.fact);
     try std.testing.expectEqual(fact_rule.Op.glob, compiled.predicates[0].scalar.op);
     try std.testing.expectEqual(fact_rule.Field.path, compiled.predicates[0].scalar.args[0].field.field);
@@ -847,6 +854,7 @@ test "fact compile: or chains fold to any-of" {
 
     try std.testing.expectEqual(@as(usize, 1), rules.len);
     const compiled = rules[0];
+
     try std.testing.expectEqual(fact_rule.Op.any_of, compiled.predicates[0].scalar.op);
     try std.testing.expectEqual(@as(usize, 3), compiled.predicates[0].scalar.args.len);
     try std.testing.expectEqual(fact_rule.Field.method, compiled.predicates[0].scalar.args[0].field.field);
@@ -1349,10 +1357,13 @@ test "fact compile: compiled predicates track the captures they require" {
     try std.testing.expectEqual(@as(usize, 1), rules.len);
     try std.testing.expectEqual(@as(usize, 1), rules[0].predicates.len);
     const outer = rules[0].predicates[0].exists;
+
     try std.testing.expectEqual(@as(usize, 1), outer.capture);
     try std.testing.expectEqual(@as(usize, 2), outer.predicates.len);
     try std.testing.expectEqual(@as(fact_rule.CaptureSet, 0b011), outer.predicates[0].scalar.requires);
+
     const inner = outer.predicates[1].exists;
+
     try std.testing.expectEqual(@as(usize, 2), inner.capture);
     try std.testing.expectEqual(@as(fact_rule.CaptureSet, 0b110), inner.predicates[0].scalar.requires);
     try std.testing.expectEqual(@as(fact_rule.CaptureSet, 0b010), inner.requires);
