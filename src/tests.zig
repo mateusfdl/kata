@@ -17,7 +17,6 @@ comptime {
     _ = @import("engine/facts_test.zig");
     _ = @import("engine/project_rule_test.zig");
     _ = @import("engine/fact_rule_test.zig");
-    _ = @import("engine/compile_test.zig");
     _ = @import("cli/check_test.zig");
     _ = @import("cli/query_test.zig");
     _ = @import("cli_test.zig");

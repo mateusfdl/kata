@@ -189,11 +189,12 @@ pub fn build(b: *std.Build) void {
     test_bin_step.dependOn(&b.addInstallArtifact(engine_unit_tests, .{}).step);
 
     const dsl_test_module = b.createModule(.{
-        .root_source_file = b.path("src/dsl/tests.zig"),
+        .root_source_file = b.path("src/dsl_tests.zig"),
         .target = target,
         .optimize = optimize,
         .link_libc = true,
     });
+    dsl_test_module.addImport("dsl-test", dsl_test_module);
     wireDslModule(dsl_test_module, engine_module, shared_module, mvzr_module, node_kinds_module);
     const dsl_unit_tests = b.addTest(.{
         .name = "dsl-test",

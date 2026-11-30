@@ -209,3 +209,159 @@ fn withSharedFields(
         .range = branch.range,
     };
 }
+
+test "lower: field pattern assigns capture ids by occurrence" {
+    const Kind = @import("node_kinds").ts_family.Kind;
+    const Field = @import("node_kinds").ts_family.Field;
+    const lowerPattern = @import("dsl-test").utils.lowerPattern;
+
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+
+    const result = try lowerPattern(arena.allocator(),
+        \\rule r {
+        \\  lang ts
+        \\  match variable_declarator @match {
+        \\    name: identifier @n
+        \\  }
+        \\  emit @match { message "m" }
+        \\}
+    );
+
+    try std.testing.expectEqual(@as(usize, 2), result.capture_names.len);
+    try std.testing.expectEqual(@as(?query.CaptureId, 0), result.idForName("match"));
+    try std.testing.expectEqual(@as(?query.CaptureId, 1), result.idForName("n"));
+
+    try std.testing.expectEqual(@intFromEnum(Kind.variable_declarator), result.pattern.kind.symbol);
+    try std.testing.expectEqual(@as(?query.CaptureId, 0), result.pattern.capture);
+
+    const field = result.pattern.fields[0];
+    try std.testing.expectEqual(@intFromEnum(Field.name), field.relation.field);
+    try std.testing.expectEqual(@intFromEnum(Kind.identifier), field.pattern.kind.symbol);
+    try std.testing.expectEqual(@as(?query.CaptureId, 1), field.pattern.capture);
+}
+
+test "lower: alternation lowers each branch" {
+    const Kind = @import("node_kinds").ts_family.Kind;
+    const lowerPattern = @import("dsl-test").utils.lowerPattern;
+
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+
+    const result = try lowerPattern(arena.allocator(),
+        \\rule r {
+        \\  lang ts
+        \\  match [function_declaration, arrow_function] @match
+        \\  emit @match { message "m" }
+        \\}
+    );
+
+    const branches = result.pattern.kind.alternation;
+    try std.testing.expectEqual(@as(usize, 2), branches.len);
+    try std.testing.expectEqual(@intFromEnum(Kind.function_declaration), branches[0].kind.symbol);
+    try std.testing.expectEqual(@intFromEnum(Kind.arrow_function), branches[1].kind.symbol);
+    try std.testing.expectEqual(@as(?query.CaptureId, 0), result.pattern.capture);
+}
+
+test "lower: supertype expands to its sorted concrete member kinds" {
+    const Kind = @import("node_kinds").ts_family.Kind;
+    const lowerPattern = @import("dsl-test").utils.lowerPattern;
+
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+
+    const result = try lowerPattern(arena.allocator(),
+        \\rule r {
+        \\  lang ts
+        \\  match declaration @match
+        \\  emit @match { message "m" }
+        \\}
+    );
+
+    const ids = result.pattern.kind.symbols;
+    try std.testing.expect(std.mem.findScalar(u16, ids, @intFromEnum(Kind.class_declaration)) != null);
+    try std.testing.expect(std.mem.findScalar(u16, ids, @intFromEnum(Kind.lexical_declaration)) != null);
+    try std.testing.expect(std.mem.findScalar(u16, ids, @intFromEnum(Kind.function_declaration)) != null);
+    try std.testing.expect(std.mem.findScalar(u16, ids, @intFromEnum(Kind.expression_statement)) == null);
+    try std.testing.expect(std.sort.isSorted(u16, ids, {}, std.sort.asc(u16)));
+    try std.testing.expectEqual(@as(?query.CaptureId, 0), result.pattern.capture);
+}
+
+test "lower: repeated capture name reuses its id" {
+    const lowerPattern = @import("dsl-test").utils.lowerPattern;
+
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+
+    const result = try lowerPattern(arena.allocator(),
+        \\rule r {
+        \\  lang ts
+        \\  match binary_expression @match {
+        \\    left: identifier @side
+        \\    right: identifier @side
+        \\  }
+        \\  emit @match { message "m" }
+        \\}
+    );
+
+    try std.testing.expectEqual(@as(usize, 2), result.capture_names.len);
+    try std.testing.expectEqual(result.pattern.fields[0].pattern.capture, result.pattern.fields[1].pattern.capture);
+}
+
+test "lower: unknown node kind fails with the offending name" {
+    const matchPattern = @import("dsl-test").utils.matchPattern;
+
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+
+    const pattern = try matchPattern(arena.allocator(),
+        \\rule r {
+        \\  lang ts
+        \\  match faketype @match
+        \\  emit @match { message "m" }
+        \\}
+    );
+    var lowerer = Lowerer.init(arena.allocator(), family.of(.ts_family));
+
+    try std.testing.expectError(error.UnknownNodeKind, lowerer.lowerPattern(pattern));
+    try std.testing.expectEqualStrings("faketype", lowerer.detail);
+}
+
+test "lower: unknown field fails with the offending name" {
+    const matchPattern = @import("dsl-test").utils.matchPattern;
+
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+
+    const pattern = try matchPattern(arena.allocator(),
+        \\rule r {
+        \\  lang ts
+        \\  match variable_declarator @match {
+        \\    fakefield: identifier @n
+        \\  }
+        \\  emit @match { message "m" }
+        \\}
+    );
+    var lowerer = Lowerer.init(arena.allocator(), family.of(.ts_family));
+
+    try std.testing.expectError(error.UnknownField, lowerer.lowerPattern(pattern));
+    try std.testing.expectEqualStrings("fakefield", lowerer.detail);
+}
+
+test "lower: kind absent from one grammar still lowers family wide" {
+    const Kind = @import("node_kinds").ts_family.Kind;
+    const lowerPattern = @import("dsl-test").utils.lowerPattern;
+
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+
+    const result = try lowerPattern(arena.allocator(),
+        \\rule r {
+        \\  lang ts
+        \\  match jsx_element @match
+        \\  emit @match { message "m" }
+        \\}
+    );
+
+    try std.testing.expectEqual(@intFromEnum(Kind.jsx_element), result.pattern.kind.symbol);
+}

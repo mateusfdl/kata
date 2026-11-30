@@ -775,3 +775,1425 @@ fn failPlaceholder(ctx: *Compiler) Error {
     ctx.fail("message placeholder must be {<measure>(@capture)}");
     return error.UnsupportedPlaceholder;
 }
+
+test "compile: translates string predicates" {
+    const compileLocal = @import("dsl-test").utils.compileLocal;
+
+    const gpa = std.testing.allocator;
+    var arena = std.heap.ArenaAllocator.init(gpa);
+    defer arena.deinit();
+
+    var compiled = try compileLocal(gpa, arena.allocator(), .ts,
+        \\rule strict-logging {
+        \\  lang ts
+        \\  match call_expression @match {
+        \\    function: member_expression {
+        \\      object: identifier @receiver
+        \\      property: property_identifier @method
+        \\    }
+        \\  }
+        \\  where {
+        \\    text(@receiver) != "logger"
+        \\    matches(text(@method), "^log")
+        \\    !matches(text(@method), "^debug")
+        \\  }
+        \\  emit @match { message "bad logging call" }
+        \\}
+    );
+    defer compiled.deinit();
+
+    const predicates = compiled.patterns[0].meta.predicates;
+    try std.testing.expectEqual(@as(usize, 3), predicates.len);
+    try std.testing.expectEqual(rule.PredicateOp.not_eq, std.meta.activeTag(predicates[0]));
+    try std.testing.expectEqual(rule.PredicateOp.match, std.meta.activeTag(predicates[1]));
+    try std.testing.expectEqual(rule.PredicateOp.not_match, std.meta.activeTag(predicates[2]));
+    try std.testing.expectEqualStrings("logger", predicates[0].not_eq[1].string);
+}
+
+test "compile: translates numeric measures to where expressions" {
+    const compileLocal = @import("dsl-test").utils.compileLocal;
+
+    const gpa = std.testing.allocator;
+    var arena = std.heap.ArenaAllocator.init(gpa);
+    defer arena.deinit();
+
+    var compiled = try compileLocal(gpa, arena.allocator(), .ts,
+        \\rule max-complexity {
+        \\  lang ts
+        \\  match function_declaration @match
+        \\  where { complexity(@match) > 10 || nesting(@match) > 3 }
+        \\  emit @match { message "too complex" }
+        \\}
+    );
+    defer compiled.deinit();
+
+    const predicates = compiled.patterns[0].meta.predicates;
+    try std.testing.expectEqual(@as(usize, 1), predicates.len);
+    try std.testing.expectEqual(rule.PredicateOp.where, std.meta.activeTag(predicates[0]));
+    const where_expr = predicates[0].where;
+    try std.testing.expectEqual(@as(usize, 2), where_expr.any.len);
+    try std.testing.expectEqual(@as(u32, 10), where_expr.any[0].compare.right.number);
+    try std.testing.expectEqual(@as(u32, 3), where_expr.any[1].compare.right.number);
+    try std.testing.expect(compiled.needs_measures);
+}
+
+test "compile: text compared with a number is a numeric measure" {
+    const compileLocal = @import("dsl-test").utils.compileLocal;
+
+    const gpa = std.testing.allocator;
+    var arena = std.heap.ArenaAllocator.init(gpa);
+    defer arena.deinit();
+
+    var compiled = try compileLocal(gpa, arena.allocator(), .ts,
+        \\rule short-timeouts {
+        \\  lang ts
+        \\  match variable_declarator @match {
+        \\    value: number @n
+        \\  }
+        \\  where { text(@n) > 30000 }
+        \\  emit @match { message "too long" }
+        \\}
+    );
+    defer compiled.deinit();
+
+    const predicates = compiled.patterns[0].meta.predicates;
+    try std.testing.expectEqual(@as(usize, 1), predicates.len);
+    try std.testing.expectEqual(rule.PredicateOp.where, std.meta.activeTag(predicates[0]));
+    const where_expr = predicates[0].where;
+    try std.testing.expectEqual(expr.Measure.text, where_expr.compare.left.measure.measure);
+    try std.testing.expectEqual(@as(u32, 30000), where_expr.compare.right.number);
+    try std.testing.expect(compiled.needs_measures);
+}
+
+test "compile: rejects a half-string comparison without numeric interpretation" {
+    const parseRuleFile = @import("dsl-test").utils.parseRuleFile;
+
+    const gpa = std.testing.allocator;
+    var arena = std.heap.ArenaAllocator.init(gpa);
+    defer arena.deinit();
+
+    const file = try parseRuleFile(arena.allocator(),
+        \\rule bad {
+        \\  lang ts
+        \\  match call_expression @match
+        \\  where { complexity(@match) > "high" }
+        \\  emit @match { message "bad" }
+        \\}
+    );
+    var diag: rule.Diagnostic = .{};
+
+    try std.testing.expectError(error.UnsupportedPredicate, compile(gpa, .ts, file, &diag));
+    try std.testing.expectEqual(language.Name.ts, diag.lang.?);
+    try std.testing.expectEqualStrings("bad", diag.rule_id);
+    try std.testing.expectEqualStrings("unsupported where expression", diag.detail);
+}
+
+test "compile: builds message segments from call placeholders" {
+    const compileLocal = @import("dsl-test").utils.compileLocal;
+
+    const gpa = std.testing.allocator;
+    var arena = std.heap.ArenaAllocator.init(gpa);
+    defer arena.deinit();
+
+    var compiled = try compileLocal(gpa, arena.allocator(), .ts,
+        \\rule max-complexity {
+        \\  lang ts
+        \\  match function_declaration @match
+        \\  where { complexity(@match) > 10 }
+        \\  emit @match { message "complexity {complexity(@match)} exceeds 10" }
+        \\}
+    );
+    defer compiled.deinit();
+
+    const segments = compiled.patterns[0].meta.message.?.segments;
+    try std.testing.expectEqual(@as(usize, 3), segments.len);
+    try std.testing.expectEqualStrings("complexity ", segments[0].literal);
+    try std.testing.expectEqual(.complexity, segments[1].placeholder.measure);
+    try std.testing.expectEqualStrings(" exceeds 10", segments[2].literal);
+}
+
+test "compile: rejects invalid negated field names" {
+    const parseRuleFile = @import("dsl-test").utils.parseRuleFile;
+
+    const gpa = std.testing.allocator;
+    var arena = std.heap.ArenaAllocator.init(gpa);
+    defer arena.deinit();
+
+    const file = try parseRuleFile(arena.allocator(),
+        \\rule bad {
+        \\  lang go
+        \\  match function_declaration @match { !not_a_field }
+        \\  emit @match { message "bad" }
+        \\}
+    );
+    var diag: rule.Diagnostic = .{};
+    try std.testing.expectError(error.QueryCompileFailed, compile(gpa, .go, file, &diag));
+    try std.testing.expectEqualStrings("bad", diag.rule_id);
+    try std.testing.expectEqualStrings("node kind or field is invalid for the grammar", diag.detail);
+}
+
+test "compile: rejects negated fields on anonymous tokens" {
+    const parseRuleFile = @import("dsl-test").utils.parseRuleFile;
+
+    const gpa = std.testing.allocator;
+    var arena = std.heap.ArenaAllocator.init(gpa);
+    defer arena.deinit();
+
+    const file = try parseRuleFile(arena.allocator(),
+        \\rule bad {
+        \\  lang ts
+        \\  match binary_expression @match {
+        \\    operator: "&&" { !left }
+        \\  }
+        \\  emit @match { message "bad" }
+        \\}
+    );
+    var diag: rule.Diagnostic = .{};
+    try std.testing.expectError(error.UnsupportedMatch, compile(gpa, .ts, file, &diag));
+    try std.testing.expectEqualStrings("anonymous tokens cannot have child patterns", diag.detail);
+}
+
+test "compile: rejects an emit capture missing from an alternation branch" {
+    const parseRuleFile = @import("dsl-test").utils.parseRuleFile;
+
+    const gpa = std.testing.allocator;
+    var arena = std.heap.ArenaAllocator.init(gpa);
+    defer arena.deinit();
+
+    const file = try parseRuleFile(arena.allocator(),
+        \\rule bad {
+        \\  lang go
+        \\  match parameter_declaration {
+        \\    type: [type_identifier @match, pointer_type { child: type_identifier }]
+        \\  }
+        \\  emit @match { message "bad" }
+        \\}
+    );
+    var diag: rule.Diagnostic = .{};
+    try std.testing.expectError(error.EmitCaptureMissingInBranch, compile(gpa, .go, file, &diag));
+    try std.testing.expectEqualStrings("bad", diag.rule_id);
+    try std.testing.expectEqualStrings("emit capture must be bound in every alternation branch", diag.detail);
+}
+
+test "compile: nested matchers accept alternations with fields" {
+    const compileLocal = @import("dsl-test").utils.compileLocal;
+
+    const gpa = std.testing.allocator;
+    var arena = std.heap.ArenaAllocator.init(gpa);
+    defer arena.deinit();
+
+    var compiled = try compileLocal(gpa, arena.allocator(), .go,
+        \\rule has-function {
+        \\  lang go
+        \\  match source_file @match
+        \\  where {
+        \\    has @match [function_declaration, func_literal] {
+        \\      body: block @body
+        \\    }
+        \\  }
+        \\  emit @match { message "has a function" }
+        \\}
+    );
+    defer compiled.deinit();
+
+    const predicates = compiled.patterns[0].meta.predicates;
+    try std.testing.expectEqual(@as(usize, 1), predicates.len);
+    try std.testing.expectEqual(rule.PredicateOp.has, std.meta.activeTag(predicates[0]));
+    const nested = predicates[0].has.matcher;
+    try std.testing.expect(nested.root_capture_id < nested.capture_count);
+}
+
+test "compile: any groups lower to any_group predicates" {
+    const compileLocal = @import("dsl-test").utils.compileLocal;
+
+    const gpa = std.testing.allocator;
+    var arena = std.heap.ArenaAllocator.init(gpa);
+    defer arena.deinit();
+
+    var compiled = try compileLocal(gpa, arena.allocator(), .go,
+        \\rule contextual-panic {
+        \\  lang go
+        \\  match call_expression @match {
+        \\    function: identifier @fn
+        \\  }
+        \\  where {
+        \\    text(@fn) == "panic"
+        \\    any {
+        \\      inside @match if_statement
+        \\      inside @match for_statement
+        \\    }
+        \\  }
+        \\  emit @match { message "contextual panic" }
+        \\}
+    );
+    defer compiled.deinit();
+
+    const predicates = compiled.patterns[0].meta.predicates;
+    try std.testing.expectEqual(@as(usize, 2), predicates.len);
+    try std.testing.expectEqual(rule.PredicateOp.eq, std.meta.activeTag(predicates[0]));
+    try std.testing.expectEqual(rule.PredicateOp.any_group, std.meta.activeTag(predicates[1]));
+    const members = predicates[1].any_group;
+    try std.testing.expectEqual(@as(usize, 2), members.len);
+    try std.testing.expectEqual(rule.PredicateOp.inside, std.meta.activeTag(members[0]));
+    try std.testing.expectEqual(rule.PredicateOp.inside, std.meta.activeTag(members[1]));
+}
+
+test "compile: conjunction members stay atomic inside any groups" {
+    const compileLocal = @import("dsl-test").utils.compileLocal;
+
+    const gpa = std.testing.allocator;
+    var arena = std.heap.ArenaAllocator.init(gpa);
+    defer arena.deinit();
+
+    var compiled = try compileLocal(gpa, arena.allocator(), .go,
+        \\rule paired-names {
+        \\  lang go
+        \\  match binary_expression @match {
+        \\    left: identifier @left
+        \\    right: identifier @right
+        \\  }
+        \\  where {
+        \\    any {
+        \\      text(@left) == "a" && text(@right) == "b"
+        \\      text(@left) == "c"
+        \\    }
+        \\  }
+        \\  emit @match { message "paired names" }
+        \\}
+    );
+    defer compiled.deinit();
+
+    const predicates = compiled.patterns[0].meta.predicates;
+    try std.testing.expectEqual(@as(usize, 1), predicates.len);
+    try std.testing.expectEqual(rule.PredicateOp.any_group, std.meta.activeTag(predicates[0]));
+    const members = predicates[0].any_group;
+    try std.testing.expectEqual(@as(usize, 2), members.len);
+    try std.testing.expectEqual(rule.PredicateOp.all_group, std.meta.activeTag(members[0]));
+    try std.testing.expectEqual(@as(usize, 2), members[0].all_group.len);
+    try std.testing.expectEqual(rule.PredicateOp.eq, std.meta.activeTag(members[1]));
+}
+
+test "compile: measures inside groups set needs_measures" {
+    const compileLocal = @import("dsl-test").utils.compileLocal;
+
+    const gpa = std.testing.allocator;
+    var arena = std.heap.ArenaAllocator.init(gpa);
+    defer arena.deinit();
+
+    var compiled = try compileLocal(gpa, arena.allocator(), .go,
+        \\rule complex-or-named {
+        \\  lang go
+        \\  match function_declaration @match {
+        \\    name: identifier @name
+        \\  }
+        \\  where {
+        \\    any {
+        \\      complexity(@match) > 5
+        \\      text(@name) == "legacy"
+        \\    }
+        \\  }
+        \\  emit @match { message "complex or named" }
+        \\}
+    );
+    defer compiled.deinit();
+
+    try std.testing.expectEqual(true, compiled.needs_measures);
+}
+
+test "compile: skips project rules and other languages" {
+    const compileLocal = @import("dsl-test").utils.compileLocal;
+
+    const gpa = std.testing.allocator;
+    var arena = std.heap.ArenaAllocator.init(gpa);
+    defer arena.deinit();
+
+    var compiled = try compileLocal(gpa, arena.allocator(), .ts,
+        \\rule go-only {
+        \\  lang go
+        \\  match call_expression @match
+        \\  emit @match { message "go" }
+        \\}
+        \\rule project-wide {
+        \\  kind project
+        \\  where { text(@import) == "x" }
+        \\  emit @import { message "project" }
+        \\}
+        \\rule ts-only {
+        \\  lang ts
+        \\  match call_expression @match
+        \\  emit @match { message "ts" }
+        \\}
+    );
+    defer compiled.deinit();
+
+    try std.testing.expectEqual(@as(usize, 1), compiled.patterns.len);
+    try std.testing.expectEqualStrings("ts-only", compiled.patterns[0].meta.rule_id);
+}
+
+test "compile: rejects invalid rules" {
+    const compileLocal = @import("dsl-test").utils.compileLocal;
+
+    const gpa = std.testing.allocator;
+    var arena = std.heap.ArenaAllocator.init(gpa);
+    defer arena.deinit();
+
+    const cases = [_]struct { err: anyerror, source: []const u8 }{
+        .{ .err = error.UnknownLanguage, .source =
+        \\rule bad {
+        \\  lang python
+        \\  match call_expression @match
+        \\  emit @match { message "bad" }
+        \\}
+        },
+        .{ .err = error.UnsupportedMatch, .source =
+        \\rule bad {
+        \\  lang ts
+        \\  match kind function @match
+        \\  emit @match { message "bad" }
+        \\}
+        },
+        .{ .err = error.UnknownCapture, .source =
+        \\rule bad {
+        \\  lang ts
+        \\  match call_expression @match
+        \\  emit @nope { message "bad" }
+        \\}
+        },
+        .{ .err = error.EmitCaptureConflict, .source =
+        \\rule bad {
+        \\  lang ts
+        \\  match call_expression @match {
+        \\    function: identifier @name
+        \\  }
+        \\  emit @name { message "bad" }
+        \\}
+        },
+        .{ .err = error.UnknownCapture, .source =
+        \\rule bad {
+        \\  lang ts
+        \\  match call_expression @match
+        \\  where { text(@ghost) == "x" }
+        \\  emit @match { message "bad" }
+        \\}
+        },
+        .{ .err = error.InvalidStringComparison, .source =
+        \\rule bad {
+        \\  lang ts
+        \\  match call_expression @match {
+        \\    function: identifier @fn
+        \\  }
+        \\  where { text(@fn) > "a" }
+        \\  emit @match { message "bad" }
+        \\}
+        },
+        .{ .err = error.UnknownMeasure, .source =
+        \\rule bad {
+        \\  lang ts
+        \\  match call_expression @match
+        \\  where { junk(@match) > 3 }
+        \\  emit @match { message "bad" }
+        \\}
+        },
+        .{ .err = error.UnsupportedPredicate, .source =
+        \\rule bad {
+        \\  lang ts
+        \\  match call_expression @match {
+        \\    function: member_expression {
+        \\      object: identifier @a
+        \\      property: property_identifier @b
+        \\    }
+        \\  }
+        \\  where { text(@a) == "x" || text(@b) == "y" }
+        \\  emit @match { message "bad" }
+        \\}
+        },
+        .{ .err = error.QueryCompileFailed, .source =
+        \\rule bad {
+        \\  lang ts
+        \\  match not_a_real_node_kind @match
+        \\  emit @match { message "bad" }
+        \\}
+        },
+        .{ .err = error.UnsupportedPlaceholder, .source =
+        \\rule bad {
+        \\  lang ts
+        \\  match call_expression @match
+        \\  emit @match { message "value {junk(@match)}" }
+        \\}
+        },
+    };
+
+    for (cases) |case| {
+        try std.testing.expectError(case.err, compileLocal(gpa, arena.allocator(), .ts, case.source));
+    }
+}
+
+test "compile: folds string disjunctions into any-of" {
+    const compileLocal = @import("dsl-test").utils.compileLocal;
+
+    const gpa = std.testing.allocator;
+    var arena = std.heap.ArenaAllocator.init(gpa);
+    defer arena.deinit();
+
+    var compiled = try compileLocal(gpa, arena.allocator(), .ts,
+        \\rule no-weak-assertions {
+        \\  lang ts
+        \\  match call_expression @match {
+        \\    function: member_expression {
+        \\      property: property_identifier @name
+        \\    }
+        \\  }
+        \\  where {
+        \\    text(@name) == "toBeDefined" || text(@name) == "toBeNull" || text(@name) == "toBeTruthy"
+        \\  }
+        \\  emit @match { message "weak assertion" }
+        \\}
+    );
+    defer compiled.deinit();
+
+    const predicates = compiled.patterns[0].meta.predicates;
+    try std.testing.expectEqual(@as(usize, 1), predicates.len);
+    try std.testing.expectEqual(rule.PredicateOp.any_of, std.meta.activeTag(predicates[0]));
+    try std.testing.expectEqual(@as(usize, 4), predicates[0].any_of.len);
+    try std.testing.expectEqualStrings("toBeDefined", predicates[0].any_of[1].string);
+    try std.testing.expectEqualStrings("toBeNull", predicates[0].any_of[2].string);
+    try std.testing.expectEqualStrings("toBeTruthy", predicates[0].any_of[3].string);
+}
+
+test "compile: negated string disjunction becomes not-any-of" {
+    const compileLocal = @import("dsl-test").utils.compileLocal;
+
+    const gpa = std.testing.allocator;
+    var arena = std.heap.ArenaAllocator.init(gpa);
+    defer arena.deinit();
+
+    var compiled = try compileLocal(gpa, arena.allocator(), .ts,
+        \\rule allowlist {
+        \\  lang ts
+        \\  match call_expression @match {
+        \\    function: identifier @name
+        \\  }
+        \\  where {
+        \\    !(text(@name) == "info" || text(@name) == "warn")
+        \\  }
+        \\  emit @match { message "not allowlisted" }
+        \\}
+    );
+    defer compiled.deinit();
+
+    const predicates = compiled.patterns[0].meta.predicates;
+    try std.testing.expectEqual(@as(usize, 1), predicates.len);
+    try std.testing.expectEqual(rule.PredicateOp.not_any_of, std.meta.activeTag(predicates[0]));
+    try std.testing.expectEqual(@as(usize, 3), predicates[0].not_any_of.len);
+}
+
+test "compile: anyOf helper lowers to the any-of predicate" {
+    const compileLocal = @import("dsl-test").utils.compileLocal;
+
+    const gpa = std.testing.allocator;
+    var arena = std.heap.ArenaAllocator.init(gpa);
+    defer arena.deinit();
+
+    var compiled = try compileLocal(gpa, arena.allocator(), .ts,
+        \\rule no-weak-assertions {
+        \\  lang ts
+        \\  match call_expression @match {
+        \\    function: member_expression {
+        \\      property: property_identifier @name
+        \\    }
+        \\  }
+        \\  where {
+        \\    anyOf(text(@name), "toBeDefined", "toBeNull", "toBeTruthy")
+        \\  }
+        \\  emit @match { message "weak assertion" }
+        \\}
+    );
+    defer compiled.deinit();
+
+    const predicates = compiled.patterns[0].meta.predicates;
+    try std.testing.expectEqual(@as(usize, 1), predicates.len);
+    try std.testing.expectEqual(rule.PredicateOp.any_of, std.meta.activeTag(predicates[0]));
+    try std.testing.expectEqual(@as(usize, 4), predicates[0].any_of.len);
+    try std.testing.expectEqualStrings("toBeDefined", predicates[0].any_of[1].string);
+    try std.testing.expectEqualStrings("toBeNull", predicates[0].any_of[2].string);
+    try std.testing.expectEqualStrings("toBeTruthy", predicates[0].any_of[3].string);
+}
+
+test "compile: noneOf helper lowers to the not-any-of predicate" {
+    const compileLocal = @import("dsl-test").utils.compileLocal;
+
+    const gpa = std.testing.allocator;
+    var arena = std.heap.ArenaAllocator.init(gpa);
+    defer arena.deinit();
+
+    var compiled = try compileLocal(gpa, arena.allocator(), .ts,
+        \\rule allowlist {
+        \\  lang ts
+        \\  match call_expression @match {
+        \\    function: identifier @name
+        \\  }
+        \\  where {
+        \\    noneOf(text(@name), "info", "warn")
+        \\  }
+        \\  emit @match { message "not allowlisted" }
+        \\}
+    );
+    defer compiled.deinit();
+
+    const predicates = compiled.patterns[0].meta.predicates;
+    try std.testing.expectEqual(@as(usize, 1), predicates.len);
+    try std.testing.expectEqual(rule.PredicateOp.not_any_of, std.meta.activeTag(predicates[0]));
+    try std.testing.expectEqual(@as(usize, 3), predicates[0].not_any_of.len);
+}
+
+test "compile: in operator lowers to the any-of predicate" {
+    const compileLocal = @import("dsl-test").utils.compileLocal;
+
+    const gpa = std.testing.allocator;
+    var arena = std.heap.ArenaAllocator.init(gpa);
+    defer arena.deinit();
+
+    var compiled = try compileLocal(gpa, arena.allocator(), .ts,
+        \\rule no-weak-assertions {
+        \\  lang ts
+        \\  match call_expression @match {
+        \\    function: member_expression {
+        \\      property: property_identifier @name
+        \\    }
+        \\  }
+        \\  where {
+        \\    text(@name) in ["toBeDefined", "toBeNull", "toBeTruthy"]
+        \\  }
+        \\  emit @match { message "weak assertion" }
+        \\}
+    );
+    defer compiled.deinit();
+
+    const predicates = compiled.patterns[0].meta.predicates;
+    try std.testing.expectEqual(@as(usize, 1), predicates.len);
+    try std.testing.expectEqual(rule.PredicateOp.any_of, std.meta.activeTag(predicates[0]));
+    try std.testing.expectEqual(@as(usize, 4), predicates[0].any_of.len);
+    try std.testing.expectEqualStrings("toBeDefined", predicates[0].any_of[1].string);
+    try std.testing.expectEqualStrings("toBeNull", predicates[0].any_of[2].string);
+    try std.testing.expectEqualStrings("toBeTruthy", predicates[0].any_of[3].string);
+}
+
+test "compile: not in operator lowers to the not-any-of predicate" {
+    const compileLocal = @import("dsl-test").utils.compileLocal;
+
+    const gpa = std.testing.allocator;
+    var arena = std.heap.ArenaAllocator.init(gpa);
+    defer arena.deinit();
+
+    var compiled = try compileLocal(gpa, arena.allocator(), .ts,
+        \\rule allowlist {
+        \\  lang ts
+        \\  match call_expression @match {
+        \\    function: identifier @name
+        \\  }
+        \\  where {
+        \\    text(@name) not in ["info", "warn"]
+        \\  }
+        \\  emit @match { message "not allowlisted" }
+        \\}
+    );
+    defer compiled.deinit();
+
+    const predicates = compiled.patterns[0].meta.predicates;
+    try std.testing.expectEqual(@as(usize, 1), predicates.len);
+    try std.testing.expectEqual(rule.PredicateOp.not_any_of, std.meta.activeTag(predicates[0]));
+    try std.testing.expectEqual(@as(usize, 3), predicates[0].not_any_of.len);
+}
+
+test "compile: negated in operator lowers to not-any-of" {
+    const compileLocal = @import("dsl-test").utils.compileLocal;
+
+    const gpa = std.testing.allocator;
+    var arena = std.heap.ArenaAllocator.init(gpa);
+    defer arena.deinit();
+
+    var compiled = try compileLocal(gpa, arena.allocator(), .ts,
+        \\rule allowlist {
+        \\  lang ts
+        \\  match call_expression @match {
+        \\    function: identifier @name
+        \\  }
+        \\  where {
+        \\    !(text(@name) in ["info", "warn"])
+        \\  }
+        \\  emit @match { message "not allowlisted" }
+        \\}
+    );
+    defer compiled.deinit();
+
+    const predicates = compiled.patterns[0].meta.predicates;
+    try std.testing.expectEqual(rule.PredicateOp.not_any_of, std.meta.activeTag(predicates[0]));
+}
+
+test "compile: anyOf without any values is rejected" {
+    const compileLocal = @import("dsl-test").utils.compileLocal;
+
+    const gpa = std.testing.allocator;
+    var arena = std.heap.ArenaAllocator.init(gpa);
+    defer arena.deinit();
+
+    const got = compileLocal(gpa, arena.allocator(), .ts,
+        \\rule bad {
+        \\  lang ts
+        \\  match call_expression @match {
+        \\    function: identifier @name
+        \\  }
+        \\  where {
+        \\    anyOf(text(@name))
+        \\  }
+        \\  emit @match { message "bad" }
+        \\}
+    );
+    try std.testing.expectError(error.UnsupportedPredicate, got);
+}
+
+test "compile: disjunction across different captures is unsupported" {
+    const compileLocal = @import("dsl-test").utils.compileLocal;
+
+    const gpa = std.testing.allocator;
+    var arena = std.heap.ArenaAllocator.init(gpa);
+    defer arena.deinit();
+
+    const got = compileLocal(gpa, arena.allocator(), .ts,
+        \\rule mixed {
+        \\  lang ts
+        \\  match call_expression @match {
+        \\    function: member_expression {
+        \\      object: identifier @obj
+        \\      property: property_identifier @name
+        \\    }
+        \\  }
+        \\  where {
+        \\    text(@obj) == "console" || text(@name) == "log"
+        \\  }
+        \\  emit @match { message "mixed" }
+        \\}
+    );
+
+    try std.testing.expectError(error.UnsupportedPredicate, got);
+}
+
+test "compile: translates has composition to a nested matcher" {
+    const compileLocal = @import("dsl-test").utils.compileLocal;
+
+    const gpa = std.testing.allocator;
+    var arena = std.heap.ArenaAllocator.init(gpa);
+    defer arena.deinit();
+
+    var compiled = try compileLocal(gpa, arena.allocator(), .go,
+        \\rule has-panic {
+        \\  lang go
+        \\  match function_declaration @match
+        \\  where {
+        \\    has @match call_expression {
+        \\      function: identifier @fn
+        \\      where {
+        \\        text(@fn) == "panic"
+        \\      }
+        \\    }
+        \\  }
+        \\  emit @match { message "function panics" }
+        \\}
+    );
+    defer compiled.deinit();
+
+    const predicates = compiled.patterns[0].meta.predicates;
+    try std.testing.expectEqual(@as(usize, 1), predicates.len);
+    try std.testing.expectEqual(rule.PredicateOp.has, std.meta.activeTag(predicates[0]));
+    const nested = predicates[0].has.matcher;
+    try std.testing.expect(nested.root_capture_id < nested.capture_count);
+    try std.testing.expectEqual(@as(usize, 1), nested.predicates.len);
+    try std.testing.expectEqual(rule.PredicateOp.eq, std.meta.activeTag(nested.predicates[0]));
+    try std.testing.expectEqualStrings("panic", nested.predicates[0].eq[1].string);
+    try std.testing.expect(!compiled.needs_measures);
+}
+
+test "compile: reuses a bound nested root capture" {
+    const compileLocal = @import("dsl-test").utils.compileLocal;
+
+    const gpa = std.testing.allocator;
+    var arena = std.heap.ArenaAllocator.init(gpa);
+    defer arena.deinit();
+
+    var compiled = try compileLocal(gpa, arena.allocator(), .ts,
+        \\rule outside-logger {
+        \\  lang ts
+        \\  match call_expression @match
+        \\  where {
+        \\    not inside @match class_declaration @cls {
+        \\      name: type_identifier @name
+        \\      where {
+        \\        text(@name) == "Logger"
+        \\      }
+        \\    }
+        \\  }
+        \\  emit @match { message "only inside Logger" }
+        \\}
+    );
+    defer compiled.deinit();
+
+    const predicates = compiled.patterns[0].meta.predicates;
+    try std.testing.expectEqual(rule.PredicateOp.not_inside, std.meta.activeTag(predicates[0]));
+    const nested = predicates[0].not_inside.matcher;
+    try std.testing.expectEqual(nested.pattern.capture.?, nested.root_capture_id);
+}
+
+test "compile: translates not parent composition to a nested matcher" {
+    const compileLocal = @import("dsl-test").utils.compileLocal;
+
+    const gpa = std.testing.allocator;
+    var arena = std.heap.ArenaAllocator.init(gpa);
+    defer arena.deinit();
+
+    var compiled = try compileLocal(gpa, arena.allocator(), .ts,
+        \\rule no-void {
+        \\  lang ts
+        \\  match unary_expression @match {
+        \\    operator: "void"
+        \\  }
+        \\  where {
+        \\    not parent @match expression_statement
+        \\  }
+        \\  emit @match { message "void is not allowed" }
+        \\}
+    );
+    defer compiled.deinit();
+
+    const predicates = compiled.patterns[0].meta.predicates;
+    try std.testing.expectEqual(@as(usize, 1), predicates.len);
+    try std.testing.expectEqual(rule.PredicateOp.not_parent, std.meta.activeTag(predicates[0]));
+    const nested = predicates[0].not_parent.matcher;
+    try std.testing.expect(nested.root_capture_id < nested.capture_count);
+    try std.testing.expect(!compiled.needs_measures);
+}
+
+test "compile: translates count with a comparison" {
+    const compileLocal = @import("dsl-test").utils.compileLocal;
+
+    const gpa = std.testing.allocator;
+    var arena = std.heap.ArenaAllocator.init(gpa);
+    defer arena.deinit();
+
+    var compiled = try compileLocal(gpa, arena.allocator(), .ts,
+        \\rule too-many-returns {
+        \\  lang ts
+        \\  match function_declaration @match
+        \\  where {
+        \\    count @match return_statement > 3
+        \\  }
+        \\  emit @match { message "too many returns" }
+        \\}
+    );
+    defer compiled.deinit();
+
+    const predicates = compiled.patterns[0].meta.predicates;
+    try std.testing.expectEqual(rule.PredicateOp.count, std.meta.activeTag(predicates[0]));
+    try std.testing.expectEqual(expr.Compare.gt, predicates[0].count.compare.op);
+    try std.testing.expectEqual(@as(u32, 3), predicates[0].count.compare.value);
+}
+
+test "compile: unknown subject capture in composition fails" {
+    const parseRuleFile = @import("dsl-test").utils.parseRuleFile;
+
+    const gpa = std.testing.allocator;
+    var arena = std.heap.ArenaAllocator.init(gpa);
+    defer arena.deinit();
+
+    const file = try parseRuleFile(arena.allocator(),
+        \\rule bad {
+        \\  lang ts
+        \\  match identifier @id
+        \\  where {
+        \\    has @nope return_statement
+        \\  }
+        \\  emit @id { message "bad" }
+        \\}
+    );
+    var diag: rule.Diagnostic = .{};
+    try std.testing.expectError(error.UnknownCapture, compile(gpa, .ts, file, &diag));
+    try std.testing.expectEqualStrings("bad", diag.rule_id);
+    try std.testing.expectEqualStrings("unknown capture", diag.detail);
+}
+
+test "compile: invalid node kind in a nested matcher fails" {
+    const parseRuleFile = @import("dsl-test").utils.parseRuleFile;
+
+    const gpa = std.testing.allocator;
+    var arena = std.heap.ArenaAllocator.init(gpa);
+    defer arena.deinit();
+
+    const file = try parseRuleFile(arena.allocator(),
+        \\rule bad {
+        \\  lang ts
+        \\  match identifier @id
+        \\  where {
+        \\    has @id not_a_real_node_kind
+        \\  }
+        \\  emit @id { message "bad" }
+        \\}
+    );
+    var diag: rule.Diagnostic = .{};
+    try std.testing.expectError(error.QueryCompileFailed, compile(gpa, .ts, file, &diag));
+    try std.testing.expectEqualStrings("bad", diag.rule_id);
+    try std.testing.expectEqualStrings("node kind or field is invalid for the grammar", diag.detail);
+}
+
+test "compile: reserved nested root capture fails" {
+    const parseRuleFile = @import("dsl-test").utils.parseRuleFile;
+
+    const gpa = std.testing.allocator;
+    var arena = std.heap.ArenaAllocator.init(gpa);
+    defer arena.deinit();
+
+    const file = try parseRuleFile(arena.allocator(),
+        \\rule bad {
+        \\  lang ts
+        \\  match identifier @id
+        \\  where {
+        \\    has @id return_statement @kata-nested-root
+        \\  }
+        \\  emit @id { message "bad" }
+        \\}
+    );
+    var diag: rule.Diagnostic = .{};
+    try std.testing.expectError(error.ReservedCapture, compile(gpa, .ts, file, &diag));
+    try std.testing.expectEqualStrings("kata-nested-root is a reserved capture", diag.detail);
+}
+
+test "compile: measures in a nested where set needs_measures" {
+    const compileLocal = @import("dsl-test").utils.compileLocal;
+
+    const gpa = std.testing.allocator;
+    var arena = std.heap.ArenaAllocator.init(gpa);
+    defer arena.deinit();
+
+    var compiled = try compileLocal(gpa, arena.allocator(), .ts,
+        \\rule complex-methods {
+        \\  lang ts
+        \\  match class_declaration @match
+        \\  where {
+        \\    has @match method_definition @method {
+        \\      where {
+        \\        complexity(@method) > 5
+        \\      }
+        \\    }
+        \\  }
+        \\  emit @match { message "class has a complex method" }
+        \\}
+    );
+    defer compiled.deinit();
+
+    try std.testing.expect(compiled.needs_measures);
+}
+
+test "compile: translates string helper predicates" {
+    const compileLocal = @import("dsl-test").utils.compileLocal;
+
+    const gpa = std.testing.allocator;
+    var arena = std.heap.ArenaAllocator.init(gpa);
+    defer arena.deinit();
+
+    var compiled = try compileLocal(gpa, arena.allocator(), .ts,
+        \\rule hook-names {
+        \\  lang ts
+        \\  match call_expression @match {
+        \\    function: identifier @fn
+        \\  }
+        \\  where {
+        \\    startsWith(text(@fn), "use")
+        \\    !endsWith(text(@fn), "Deprecated")
+        \\    contains(text(@fn), "Effect")
+        \\    !contains(text(@fn), "Legacy")
+        \\  }
+        \\  emit @match { message "bad hook name" }
+        \\}
+    );
+    defer compiled.deinit();
+
+    const predicates = compiled.patterns[0].meta.predicates;
+    try std.testing.expectEqual(@as(usize, 4), predicates.len);
+    try std.testing.expectEqual(rule.PredicateOp.starts_with, std.meta.activeTag(predicates[0]));
+    try std.testing.expectEqual(rule.PredicateOp.not_ends_with, std.meta.activeTag(predicates[1]));
+    try std.testing.expectEqual(rule.PredicateOp.contains, std.meta.activeTag(predicates[2]));
+    try std.testing.expectEqual(rule.PredicateOp.not_contains, std.meta.activeTag(predicates[3]));
+    try std.testing.expectEqualStrings("use", predicates[0].starts_with[1].string);
+    try std.testing.expectEqualStrings("Deprecated", predicates[1].not_ends_with[1].string);
+    try std.testing.expectEqualStrings("Effect", predicates[2].contains[1].string);
+    try std.testing.expectEqualStrings("Legacy", predicates[3].not_contains[1].string);
+}
+
+test "compile: string helpers require two text arguments" {
+    const parseRuleFile = @import("dsl-test").utils.parseRuleFile;
+
+    const gpa = std.testing.allocator;
+    var arena = std.heap.ArenaAllocator.init(gpa);
+    defer arena.deinit();
+
+    const file = try parseRuleFile(arena.allocator(),
+        \\rule bad {
+        \\  lang ts
+        \\  match identifier @id
+        \\  where { startsWith(text(@id)) }
+        \\  emit @id { message "bad" }
+        \\}
+    );
+    var diag: rule.Diagnostic = .{};
+    try std.testing.expectError(error.UnsupportedPredicate, compile(gpa, .ts, file, &diag));
+    try std.testing.expectEqualStrings("startsWith, endsWith, and contains expect (value, text)", diag.detail);
+}
+
+test "compile: translates glob predicates" {
+    const compileLocal = @import("dsl-test").utils.compileLocal;
+
+    const gpa = std.testing.allocator;
+    var arena = std.heap.ArenaAllocator.init(gpa);
+    defer arena.deinit();
+
+    var compiled = try compileLocal(gpa, arena.allocator(), .ts,
+        \\rule no-internal-imports {
+        \\  lang ts
+        \\  match import_statement @match {
+        \\    source: string {
+        \\      child: string_fragment @src
+        \\    }
+        \\  }
+        \\  where {
+        \\    glob(text(@src), "**/internal/**")
+        \\    !glob(text(@src), "**/public/**")
+        \\  }
+        \\  emit @match { message "internal import" }
+        \\}
+    );
+    defer compiled.deinit();
+
+    const predicates = compiled.patterns[0].meta.predicates;
+    try std.testing.expectEqual(@as(usize, 2), predicates.len);
+    try std.testing.expectEqual(rule.PredicateOp.glob, std.meta.activeTag(predicates[0]));
+    try std.testing.expectEqual(rule.PredicateOp.not_glob, std.meta.activeTag(predicates[1]));
+    try std.testing.expectEqualStrings("**/internal/**", predicates[0].glob[1].string);
+    try std.testing.expectEqualStrings("**/public/**", predicates[1].not_glob[1].string);
+}
+
+test "compile: glob requires a string literal pattern" {
+    const parseRuleFile = @import("dsl-test").utils.parseRuleFile;
+
+    const gpa = std.testing.allocator;
+    var arena = std.heap.ArenaAllocator.init(gpa);
+    defer arena.deinit();
+
+    const file = try parseRuleFile(arena.allocator(),
+        \\rule bad {
+        \\  lang ts
+        \\  match identifier @id
+        \\  where { glob(text(@id), text(@id)) }
+        \\  emit @id { message "bad" }
+        \\}
+    );
+    var diag: rule.Diagnostic = .{};
+    try std.testing.expectError(error.UnsupportedPredicate, compile(gpa, .ts, file, &diag));
+    try std.testing.expectEqualStrings("glob expects (value, \"pattern\")", diag.detail);
+}
+
+test "compile: translates capture presence predicates" {
+    const compileLocal = @import("dsl-test").utils.compileLocal;
+
+    const gpa = std.testing.allocator;
+    var arena = std.heap.ArenaAllocator.init(gpa);
+    defer arena.deinit();
+
+    var compiled = try compileLocal(gpa, arena.allocator(), .ts,
+        \\rule has-returns {
+        \\  lang ts
+        \\  match function_declaration @match {
+        \\    body: statement_block {
+        \\      children: return_statement @rets
+        \\    }
+        \\  }
+        \\  where {
+        \\    capture(@rets)
+        \\    !capture(@rets)
+        \\  }
+        \\  emit @match { message "impossible" }
+        \\}
+    );
+    defer compiled.deinit();
+
+    const predicates = compiled.patterns[0].meta.predicates;
+    try std.testing.expectEqual(@as(usize, 2), predicates.len);
+    try std.testing.expectEqual(rule.PredicateOp.captured, std.meta.activeTag(predicates[0]));
+    try std.testing.expectEqual(rule.PredicateOp.not_captured, std.meta.activeTag(predicates[1]));
+}
+
+test "compile: capture predicate requires one capture argument" {
+    const parseRuleFile = @import("dsl-test").utils.parseRuleFile;
+
+    const gpa = std.testing.allocator;
+    var arena = std.heap.ArenaAllocator.init(gpa);
+    defer arena.deinit();
+
+    const file = try parseRuleFile(arena.allocator(),
+        \\rule bad {
+        \\  lang ts
+        \\  match identifier @id
+        \\  where { capture("id") }
+        \\  emit @id { message "bad" }
+        \\}
+    );
+    var diag: rule.Diagnostic = .{};
+    try std.testing.expectError(error.UnsupportedPredicate, compile(gpa, .ts, file, &diag));
+    try std.testing.expectEqualStrings("capture expects one capture argument", diag.detail);
+}
+
+test "compile: builds a fix with the default target" {
+    const compileLocal = @import("dsl-test").utils.compileLocal;
+
+    const gpa = std.testing.allocator;
+    var arena = std.heap.ArenaAllocator.init(gpa);
+    defer arena.deinit();
+
+    var compiled = try compileLocal(gpa, arena.allocator(), .ts,
+        \\rule prefer-number-parseint {
+        \\  lang ts
+        \\  match identifier @match
+        \\  emit @match {
+        \\    message "Prefer Number.parseInt"
+        \\    fix safe "Number.parseInt"
+        \\  }
+        \\}
+    );
+    defer compiled.deinit();
+
+    const fix = compiled.patterns[0].meta.fix.?;
+    try std.testing.expectEqual(diagnostic.Safety.safe, fix.safety);
+    try std.testing.expectEqual(compiled.patterns[0].match_capture_id.?, fix.target_id);
+    try std.testing.expectEqualStrings("Number.parseInt", fix.template.plain);
+    try std.testing.expectEqual(@as(usize, 0), compiled.patterns[0].meta.suggestions.len);
+}
+
+test "compile: builds an unsafe fix targeting another capture with segments" {
+    const compileLocal = @import("dsl-test").utils.compileLocal;
+
+    const gpa = std.testing.allocator;
+    var arena = std.heap.ArenaAllocator.init(gpa);
+    defer arena.deinit();
+
+    var compiled = try compileLocal(gpa, arena.allocator(), .ts,
+        \\rule wrap-call {
+        \\  lang ts
+        \\  match call_expression @match {
+        \\    function: identifier @fn
+        \\  }
+        \\  emit @match {
+        \\    message "wrap it"
+        \\    fix unsafe @fn "wrap({text(@fn)})"
+        \\  }
+        \\}
+    );
+    defer compiled.deinit();
+
+    const fix = compiled.patterns[0].meta.fix.?;
+    try std.testing.expectEqual(diagnostic.Safety.unsafe, fix.safety);
+    try std.testing.expect(fix.target_id != compiled.patterns[0].match_capture_id.?);
+    const segments = fix.template.segments;
+    try std.testing.expectEqual(@as(usize, 3), segments.len);
+    try std.testing.expectEqualStrings("wrap(", segments[0].literal);
+    try std.testing.expectEqual(expr.Measure.text, segments[1].placeholder.measure);
+    try std.testing.expectEqualStrings(")", segments[2].literal);
+    try std.testing.expectEqual(true, compiled.needs_measures);
+}
+
+test "compile: builds suggestions in order" {
+    const compileLocal = @import("dsl-test").utils.compileLocal;
+
+    const gpa = std.testing.allocator;
+    var arena = std.heap.ArenaAllocator.init(gpa);
+    defer arena.deinit();
+
+    var compiled = try compileLocal(gpa, arena.allocator(), .ts,
+        \\rule no-any {
+        \\  lang ts
+        \\  match identifier @match
+        \\  emit @match {
+        \\    message "no any"
+        \\    suggest "use unknown" "unknown"
+        \\    suggest "delete it" ""
+        \\  }
+        \\}
+    );
+    defer compiled.deinit();
+
+    const suggestions = compiled.patterns[0].meta.suggestions;
+    try std.testing.expectEqual(@as(usize, 2), suggestions.len);
+    try std.testing.expectEqualStrings("use unknown", suggestions[0].label);
+    try std.testing.expectEqualStrings("unknown", suggestions[0].template.plain);
+    try std.testing.expectEqual(compiled.patterns[0].match_capture_id.?, suggestions[0].target_id);
+    try std.testing.expectEqualStrings("delete it", suggestions[1].label);
+    try std.testing.expectEqualStrings("", suggestions[1].template.plain);
+    try std.testing.expectEqual(false, compiled.patterns[0].meta.fix != null);
+}
+
+test "compile: rejects a fix target missing from an alternation branch" {
+    const parseRuleFile = @import("dsl-test").utils.parseRuleFile;
+
+    const gpa = std.testing.allocator;
+    var arena = std.heap.ArenaAllocator.init(gpa);
+    defer arena.deinit();
+
+    const file = try parseRuleFile(arena.allocator(),
+        \\rule bad {
+        \\  lang go
+        \\  match parameter_declaration @match {
+        \\    type: [type_identifier @t, pointer_type { child: type_identifier }]
+        \\  }
+        \\  emit @match {
+        \\    message "bad"
+        \\    fix safe @t "x"
+        \\  }
+        \\}
+    );
+    var diag: rule.Diagnostic = .{};
+    try std.testing.expectError(error.FixCaptureMissingInBranch, compile(gpa, .go, file, &diag));
+    try std.testing.expectEqualStrings("fix capture must be bound in every alternation branch", diag.detail);
+}
+
+test "compile: rejects a fix template capture missing from an alternation branch" {
+    const parseRuleFile = @import("dsl-test").utils.parseRuleFile;
+
+    const gpa = std.testing.allocator;
+    var arena = std.heap.ArenaAllocator.init(gpa);
+    defer arena.deinit();
+
+    const file = try parseRuleFile(arena.allocator(),
+        \\rule bad {
+        \\  lang go
+        \\  match parameter_declaration @match {
+        \\    type: [type_identifier @t, pointer_type { child: type_identifier }]
+        \\  }
+        \\  emit @match {
+        \\    message "bad"
+        \\    suggest "swap" "{text(@t)}"
+        \\  }
+        \\}
+    );
+    var diag: rule.Diagnostic = .{};
+    try std.testing.expectError(error.FixCaptureMissingInBranch, compile(gpa, .go, file, &diag));
+    try std.testing.expectEqualStrings("fix capture must be bound in every alternation branch", diag.detail);
+}
+
+test "compile: rejects an unknown fix target" {
+    const parseRuleFile = @import("dsl-test").utils.parseRuleFile;
+
+    const gpa = std.testing.allocator;
+    var arena = std.heap.ArenaAllocator.init(gpa);
+    defer arena.deinit();
+
+    const file = try parseRuleFile(arena.allocator(),
+        \\rule bad {
+        \\  lang ts
+        \\  match identifier @match
+        \\  emit @match {
+        \\    message "bad"
+        \\    fix safe @ghost "x"
+        \\  }
+        \\}
+    );
+    var diag: rule.Diagnostic = .{};
+    try std.testing.expectError(error.UnknownCapture, compile(gpa, .ts, file, &diag));
+    try std.testing.expectEqualStrings("fix capture not found in match", diag.detail);
+}
+
+test "compile: needs measures when only the fix template interpolates" {
+    const compileLocal = @import("dsl-test").utils.compileLocal;
+
+    const gpa = std.testing.allocator;
+    var arena = std.heap.ArenaAllocator.init(gpa);
+    defer arena.deinit();
+
+    var compiled = try compileLocal(gpa, arena.allocator(), .ts,
+        \\rule echo {
+        \\  lang ts
+        \\  match identifier @match
+        \\  emit @match {
+        \\    message "plain"
+        \\    fix safe "{text(@match)}"
+        \\  }
+        \\}
+    );
+    defer compiled.deinit();
+
+    try std.testing.expectEqual(true, compiled.needs_measures);
+}
+
+test "compile: translates follows and precedes to nested matchers" {
+    const compileLocal = @import("dsl-test").utils.compileLocal;
+
+    const gpa = std.testing.allocator;
+    var arena = std.heap.ArenaAllocator.init(gpa);
+    defer arena.deinit();
+
+    var compiled = try compileLocal(gpa, arena.allocator(), .go,
+        \\rule sequenced {
+        \\  lang go
+        \\  match expression_statement @match
+        \\  where {
+        \\    not follows @match expression_statement
+        \\    precedes @match return_statement
+        \\  }
+        \\  emit @match { message "sequenced" }
+        \\}
+    );
+    defer compiled.deinit();
+
+    const predicates = compiled.patterns[0].meta.predicates;
+    try std.testing.expectEqual(@as(usize, 2), predicates.len);
+    try std.testing.expectEqual(rule.PredicateOp.not_follows, std.meta.activeTag(predicates[0]));
+    try std.testing.expectEqual(rule.PredicateOp.precedes, std.meta.activeTag(predicates[1]));
+
+    const follows = predicates[0].not_follows;
+    try std.testing.expectEqual(@as(usize, 1), follows.args.len);
+    try std.testing.expectEqual(compiled.patterns[0].match_capture_id.?, follows.args[0].capture);
+    try std.testing.expect(follows.matcher.root_capture_id < follows.matcher.capture_count);
+    try std.testing.expectEqual(@as(usize, 0), follows.until_kinds.len);
+    try std.testing.expect(!compiled.needs_measures);
+}
+
+test "compile: rejects follows with an unknown subject capture" {
+    const parseRuleFile = @import("dsl-test").utils.parseRuleFile;
+
+    const gpa = std.testing.allocator;
+    var arena = std.heap.ArenaAllocator.init(gpa);
+    defer arena.deinit();
+
+    const file = try parseRuleFile(arena.allocator(),
+        \\rule bad {
+        \\  lang go
+        \\  match expression_statement @match
+        \\  where {
+        \\    follows @nope expression_statement
+        \\  }
+        \\  emit @match { message "bad" }
+        \\}
+    );
+    var diag: rule.Diagnostic = .{};
+    try std.testing.expectError(error.UnknownCapture, compile(gpa, .go, file, &diag));
+    try std.testing.expectEqualStrings("unknown capture", diag.detail);
+}
+
+test "compile: measures in a follows nested where set needs_measures" {
+    const compileLocal = @import("dsl-test").utils.compileLocal;
+
+    const gpa = std.testing.allocator;
+    var arena = std.heap.ArenaAllocator.init(gpa);
+    defer arena.deinit();
+
+    var compiled = try compileLocal(gpa, arena.allocator(), .go,
+        \\rule long-neighbour {
+        \\  lang go
+        \\  match expression_statement @match
+        \\  where {
+        \\    follows @match func_literal @fn {
+        \\      where {
+        \\        length(@fn) > 3
+        \\      }
+        \\    }
+        \\  }
+        \\  emit @match { message "long neighbour" }
+        \\}
+    );
+    defer compiled.deinit();
+
+    try std.testing.expectEqual(rule.PredicateOp.follows, std.meta.activeTag(compiled.patterns[0].meta.predicates[0]));
+    try std.testing.expectEqual(true, compiled.needs_measures);
+}
+
+test "compile: translates between with both subject captures" {
+    const compileLocal = @import("dsl-test").utils.compileLocal;
+
+    const gpa = std.testing.allocator;
+    var arena = std.heap.ArenaAllocator.init(gpa);
+    defer arena.deinit();
+
+    var compiled = try compileLocal(gpa, arena.allocator(), .ts,
+        \\rule bracketed {
+        \\  lang ts
+        \\  match statement_block @block {
+        \\    child: expression_statement @begin
+        \\    child: expression_statement @commit
+        \\  }
+        \\  where {
+        \\    not between @begin @commit return_statement
+        \\  }
+        \\  emit @block { message "bracketed" }
+        \\}
+    );
+    defer compiled.deinit();
+
+    const predicates = compiled.patterns[0].meta.predicates;
+    try std.testing.expectEqual(@as(usize, 1), predicates.len);
+    try std.testing.expectEqual(rule.PredicateOp.not_between, std.meta.activeTag(predicates[0]));
+
+    const between = predicates[0].not_between;
+    try std.testing.expectEqual(@as(usize, 2), between.args.len);
+    try std.testing.expect(between.args[0].capture != between.args[1].capture);
+    try std.testing.expect(between.matcher.root_capture_id < between.matcher.capture_count);
+    try std.testing.expect(!compiled.needs_measures);
+}
+
+test "compile: rejects between with an unknown second capture" {
+    const parseRuleFile = @import("dsl-test").utils.parseRuleFile;
+
+    const gpa = std.testing.allocator;
+    var arena = std.heap.ArenaAllocator.init(gpa);
+    defer arena.deinit();
+
+    const file = try parseRuleFile(arena.allocator(),
+        \\rule bad {
+        \\  lang ts
+        \\  match statement_block @block {
+        \\    child: expression_statement @begin
+        \\  }
+        \\  where {
+        \\    between @begin @nope return_statement
+        \\  }
+        \\  emit @block { message "bad" }
+        \\}
+    );
+    var diag: rule.Diagnostic = .{};
+    try std.testing.expectError(error.UnknownCapture, compile(gpa, .ts, file, &diag));
+    try std.testing.expectEqualStrings("unknown capture", diag.detail);
+}
+
+test "compile: measures in a between nested where set needs_measures" {
+    const compileLocal = @import("dsl-test").utils.compileLocal;
+
+    const gpa = std.testing.allocator;
+    var arena = std.heap.ArenaAllocator.init(gpa);
+    defer arena.deinit();
+
+    var compiled = try compileLocal(gpa, arena.allocator(), .ts,
+        \\rule long-interval {
+        \\  lang ts
+        \\  match statement_block @block {
+        \\    child: expression_statement @begin
+        \\    child: expression_statement @commit
+        \\  }
+        \\  where {
+        \\    between @begin @commit expression_statement @mid {
+        \\      where {
+        \\        length(@mid) > 3
+        \\      }
+        \\    }
+        \\  }
+        \\  emit @block { message "long interval" }
+        \\}
+    );
+    defer compiled.deinit();
+
+    try std.testing.expectEqual(rule.PredicateOp.between, std.meta.activeTag(compiled.patterns[0].meta.predicates[0]));
+    try std.testing.expectEqual(true, compiled.needs_measures);
+}
