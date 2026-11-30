@@ -75,7 +75,7 @@ fn indexProject(env: Env, ctx: *sources.context.Context, root: []const u8) !lint
     if (!project.hasCrossFileRules())
         return output.usage(env.stderr, "kata daemon --root requires project rules in rules.yaml or rules/project\n", .{});
 
-    _ = server.daemon.buildIndex(env.io, env.gpa, root, &project) catch |err|
+    server.daemon.buildIndex(env.io, env.gpa, root, &project) catch |err|
         return output.internal(env.stderr, "index project", err);
 
     return project;

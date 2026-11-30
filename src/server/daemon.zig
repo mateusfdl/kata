@@ -6,30 +6,22 @@ const linting = @import("linting.zig");
 const protocol = @import("protocol.zig");
 
 const diagnostic = lint.diagnostic;
-const language = lint.language;
 
 pub const Context = linting.Context;
-
-const IndexVisit = struct {
-    io: std.Io,
-    project: *lint.Project,
-};
 
 pub fn buildIndex(
     io: std.Io,
     gpa: std.mem.Allocator,
     root: []const u8,
     state: *lint.Project,
-) !usize {
-    const visit: IndexVisit = .{ .io = io, .project = state };
+) !void {
+    var walker = try fs.source.Walker.open(io, gpa, root);
+    defer walker.deinit();
 
-    return fs.source.walkFiles(io, gpa, root, visit, visitForIndex);
-}
-
-fn visitForIndex(visit: IndexVisit, lang: language.Name, source: []const u8, path: []const u8) anyerror!void {
-    if (try fs.rules.isFixturePath(visit.io, path)) return;
-
-    try visit.project.replace(source, lang, path);
+    while (try walker.next()) |file| {
+        if (try fs.rules.isFixturePath(io, file.path)) continue;
+        try state.replace(file.source, file.language, file.path);
+    }
 }
 
 pub fn binaryMtime(io: std.Io) !i64 {

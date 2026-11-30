@@ -1,9 +1,7 @@
 const std = @import("std");
 
-const lint = @import("engine");
 const gitignore = @import("git").ignore;
-const source = @import("../fs/source.zig");
-const test_fixture = @import("../test_fixture.zig");
+const fs_matchers = @import("../tests/fs/matchers.zig");
 
 const FileSpec = struct {
     path: []const u8,
@@ -103,23 +101,6 @@ fn expectMatcherParity(gitignore_bytes: []const u8, files: []const FileSpec) !vo
     try std.testing.expectEqualStrings(git_view.written(), kata_view.written());
 }
 
-const Collector = struct {
-    gpa: std.mem.Allocator,
-    prefix_len: usize,
-    paths: *std.ArrayList([]const u8),
-};
-
-fn collectPath(
-    ctx: Collector,
-    lang: lint.language.Name,
-    bytes: []const u8,
-    path: []const u8,
-) anyerror!void {
-    _ = lang;
-    _ = bytes;
-    try ctx.paths.append(ctx.gpa, try ctx.gpa.dupe(u8, path[ctx.prefix_len..]));
-}
-
 fn pathLessThan(_: void, a: []const u8, b: []const u8) bool {
     return std.mem.lessThan(u8, a, b);
 }
@@ -159,33 +140,8 @@ fn expectWalkerParityUnder(files: []const FileSpec, sub: []const u8) !void {
         try git_paths.append(gpa, path);
     }
 
-    var path_buf: [256]u8 = undefined;
-    const tmp_rel = try test_fixture.relativeTmpPath(&path_buf, &tmp.sub_path);
-    var sub_buf: [256]u8 = undefined;
-    const rel = if (sub.len == 0)
-        tmp_rel
-    else
-        try std.fmt.bufPrint(&sub_buf, "{s}/{s}", .{ tmp_rel, sub });
-
-    var kata_paths: std.ArrayList([]const u8) = .empty;
-    defer {
-        for (kata_paths.items) |p| gpa.free(p);
-        kata_paths.deinit(gpa);
-    }
-    const ctx = Collector{ .gpa = gpa, .prefix_len = rel.len + 1, .paths = &kata_paths };
-    _ = try source.walkFiles(io, gpa, rel, ctx, collectPath);
-
     std.mem.sort([]const u8, git_paths.items, {}, pathLessThan);
-    std.mem.sort([]const u8, kata_paths.items, {}, pathLessThan);
-
-    var git_view: std.Io.Writer.Allocating = .init(gpa);
-    defer git_view.deinit();
-    var kata_view: std.Io.Writer.Allocating = .init(gpa);
-    defer kata_view.deinit();
-    for (git_paths.items) |p| try git_view.writer.print("{s}\n", .{p});
-    for (kata_paths.items) |p| try kata_view.writer.print("{s}\n", .{p});
-
-    try std.testing.expectEqualStrings(git_view.written(), kata_view.written());
+    try fs_matchers.expectVisitedUnder(&tmp, sub, git_paths.items);
 }
 
 test "parity: character classes and question marks" {

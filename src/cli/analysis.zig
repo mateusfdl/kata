@@ -102,7 +102,12 @@ pub fn run(
     };
 
     switch (stat.kind) {
-        .directory => _ = try fs.source.walkFiles(io, gpa, opts.target, files, FileCheck.check),
+        .directory => {
+            var walker = try fs.source.Walker.open(io, gpa, opts.target);
+            defer walker.deinit();
+
+            while (try walker.next()) |file| try files.check(file);
+        },
         .file => try files.checkPath(opts.target),
         else => return error.UnsupportedTarget,
     }
@@ -173,17 +178,17 @@ const FileCheck = struct {
         const source = try fs.source.read(files.io, files.gpa, path);
         defer files.gpa.free(source);
 
-        try files.check(lang, source, path);
+        try files.check(.{ .language = lang, .source = source, .path = path });
     }
 
-    fn check(files: FileCheck, lang: language.Name, source: []const u8, path: []const u8) anyerror!void {
-        if (try fs.rules.isFixturePath(files.io, path)) return;
+    fn check(files: FileCheck, file: fs.source.File) !void {
+        if (try fs.rules.isFixturePath(files.io, file.path)) return;
 
         var arena_state = std.heap.ArenaAllocator.init(files.gpa);
         defer arena_state.deinit();
         const arena = arena_state.allocator();
 
-        const linted = try files.operation.analyze(files.io, &arena_state, files.project, lang, source, path);
+        const linted = try files.operation.analyze(files.io, &arena_state, files.project, file.language, file.source, file.path);
         if (files.baseline) |*baseline| try baseline.demote(arena, files.project.engine, linted);
         try files.shown.file(arena, linted);
     }

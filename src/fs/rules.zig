@@ -1,8 +1,6 @@
 const std = @import("std");
 
 const lint = @import("engine");
-const file = @import("file.zig");
-const paths = @import("path");
 const source_files = @import("source.zig");
 
 const language = lint.language;
@@ -41,7 +39,7 @@ pub fn collectProjectFiles(
 ) ![]const RuleFile {
     var root = try openRoot(io, dir_path);
     defer root.close(io);
-    return collectRuleFiles(allocator, io, &root, .project);
+    return collectRuleFiles(allocator, io, root, .project);
 }
 
 pub fn collectUserFiles(
@@ -55,7 +53,7 @@ pub fn collectUserFiles(
     };
     defer root.close(io);
 
-    return collectRuleFiles(allocator, io, &root, .user);
+    return collectRuleFiles(allocator, io, root, .user);
 }
 
 pub fn collectFixtureFiles(
@@ -66,35 +64,75 @@ pub fn collectFixtureFiles(
     var root = try openRoot(io, rules_dir);
     defer root.close(io);
 
-    var files: std.ArrayList(FixtureFile) = .empty;
-    var it = root.iterate();
-    while (try it.next(io)) |entry| {
-        if (entry.kind != .directory) continue;
-        try collectLanguageFixtureFiles(io, arena, &root, rules_dir, entry.name, &files);
+    var fixtures: std.ArrayList(FixtureFile) = .empty;
+    var languages = root.iterate();
+    while (try languages.next(io)) |lang_dir| {
+        if (lang_dir.kind != .directory) continue;
+
+        var dir = try root.openDir(io, lang_dir.name, .{});
+        defer dir.close(io);
+
+        var tests = dir.openDir(io, fixtures_dir_name, .{ .iterate = true }) catch |err| switch (err) {
+            error.FileNotFound => continue,
+            else => return err,
+        };
+        defer tests.close(io);
+
+        const tests_path = try std.mem.join(arena, "/", &.{ rules_dir, lang_dir.name, fixtures_dir_name });
+        var entries = tests.iterate();
+        while (try entries.next(io)) |entry| {
+            if (entry.kind != .file) continue;
+            const lang = source_files.languageOf(entry.name) orelse continue;
+
+            try fixtures.append(arena, .{
+                .lang = lang,
+                .path = try std.fs.path.join(arena, &.{ tests_path, entry.name }),
+                .source = try tests.readFileAlloc(io, entry.name, arena, .limited(source_files.max_file_bytes)),
+            });
+        }
     }
 
-    return files.toOwnedSlice(arena);
+    return fixtures.toOwnedSlice(arena);
 }
 
 fn collectRuleFiles(
-    allocator: std.mem.Allocator,
+    arena: std.mem.Allocator,
     io: std.Io,
-    root: *std.Io.Dir,
+    root: std.Io.Dir,
     source: lint.Source,
 ) ![]const RuleFile {
     var files: std.ArrayList(RuleFile) = .empty;
-    var root_iter = root.iterate();
-    while (try root_iter.next(io)) |entry| {
+    var directories = root.iterate();
+    while (try directories.next(io)) |entry| {
         if (entry.kind != .directory) continue;
-        if (std.mem.eql(u8, entry.name, project_dir_name)) {
-            try collectProjectRuleFiles(allocator, io, root, source, &files);
-            continue;
-        }
 
-        try collectLanguageRuleFiles(allocator, io, root, entry.name, source, &files);
+        const project = std.mem.eql(u8, entry.name, project_dir_name);
+        var names: [language.max_langs_per_dir]language.Name = undefined;
+        const langs: []const language.Name = if (project)
+            &.{}
+        else
+            try arena.dupe(language.Name, try language.parseDirName(entry.name, &names));
+
+        var dir = try root.openDir(io, entry.name, .{ .iterate = true });
+        defer dir.close(io);
+
+        var entries = dir.iterate();
+        while (try entries.next(io)) |rule| {
+            if (rule.kind != .file) continue;
+            const id = ruleId(rule.name) orelse continue;
+            if (id.len == 0) return error.InvalidRule;
+
+            try files.append(arena, .{
+                .langs = langs,
+                .project = project,
+                .id = try arena.dupe(u8, id),
+                .body = try dir.readFileAlloc(io, rule.name, arena, .unlimited),
+                .source = source,
+            });
+        }
     }
 
-    return files.toOwnedSlice(allocator);
+    return files.toOwnedSlice(arena);
 }
 
 fn openRoot(io: std.Io, dir_path: []const u8) !std.Io.Dir {
@@ -104,62 +142,6 @@ fn openRoot(io: std.Io, dir_path: []const u8) !std.Io.Dir {
         error.NotDir => error.RulesDirNotADirectory,
         else => err,
     };
-}
-
-fn collectLanguageRuleFiles(
-    allocator: std.mem.Allocator,
-    io: std.Io,
-    root: *std.Io.Dir,
-    lang_subdir: []const u8,
-    source: lint.Source,
-    out: *std.ArrayList(RuleFile),
-) !void {
-    var langs_buf: [language.max_langs_per_dir]language.Name = undefined;
-    const parsed_langs = try language.parseDirName(lang_subdir, &langs_buf);
-    const langs = try allocator.dupe(language.Name, parsed_langs);
-
-    var lang_dir = try root.openDir(io, lang_subdir, .{ .iterate = true });
-    defer lang_dir.close(io);
-
-    var file_iter = lang_dir.iterate();
-    while (try file_iter.next(io)) |fentry| {
-        if (fentry.kind != .file) continue;
-        const id = ruleId(fentry.name) orelse continue;
-        if (id.len == 0) return error.InvalidRule;
-
-        try out.append(allocator, .{
-            .langs = langs,
-            .id = try allocator.dupe(u8, id),
-            .body = try lang_dir.readFileAlloc(io, fentry.name, allocator, .limited(std.math.maxInt(usize))),
-            .source = source,
-        });
-    }
-}
-
-fn collectProjectRuleFiles(
-    allocator: std.mem.Allocator,
-    io: std.Io,
-    root: *std.Io.Dir,
-    source: lint.Source,
-    out: *std.ArrayList(RuleFile),
-) !void {
-    var project_dir = try root.openDir(io, project_dir_name, .{ .iterate = true });
-    defer project_dir.close(io);
-
-    var file_iter = project_dir.iterate();
-    while (try file_iter.next(io)) |fentry| {
-        if (fentry.kind != .file) continue;
-        const id = ruleId(fentry.name) orelse continue;
-        if (id.len == 0) return error.InvalidRule;
-
-        try out.append(allocator, .{
-            .langs = &.{},
-            .id = try allocator.dupe(u8, id),
-            .body = try project_dir.readFileAlloc(io, fentry.name, allocator, .limited(std.math.maxInt(usize))),
-            .source = source,
-            .project = true,
-        });
-    }
 }
 
 pub fn ruleId(name: []const u8) ?[]const u8 {
@@ -191,34 +173,52 @@ fn languageDirHasRules(io: std.Io, dir_path: []const u8) !bool {
     return false;
 }
 
-fn collectLanguageFixtureFiles(
-    io: std.Io,
-    arena: std.mem.Allocator,
-    root: *std.Io.Dir,
-    rules_dir: []const u8,
-    lang_subdir: []const u8,
-    out: *std.ArrayList(FixtureFile),
-) !void {
-    var lang_dir = try root.openDir(io, lang_subdir, .{});
-    defer lang_dir.close(io);
+test "rules: isFixturePath flags a tests file beside a kata rule" {
+    const TmpProject = @import("../tests/fs/utils.zig").TmpProject;
 
-    var tests_dir = lang_dir.openDir(io, fixtures_dir_name, .{ .iterate = true }) catch |err| switch (err) {
-        error.FileNotFound => return,
-        else => return err,
-    };
-    defer tests_dir.close(io);
+    const io = std.testing.io;
 
-    var it = tests_dir.iterate();
-    while (try it.next(io)) |entry| {
-        if (entry.kind != .file) continue;
-        const lang = source_files.languageOf(entry.name) orelse continue;
-        const dir_path = try paths.join(arena, rules_dir, lang_subdir);
-        const tests_path = try paths.join(arena, dir_path, fixtures_dir_name);
+    const project = try TmpProject.init();
+    defer project.deinit();
 
-        try out.append(arena, .{
-            .lang = lang,
-            .source = try tests_dir.readFileAlloc(io, entry.name, arena, .limited(source_files.max_file_bytes)),
-            .path = try paths.join(arena, tests_path, entry.name),
-        });
-    }
+    try project.tmp.dir.createDirPath(io, "ts+tsx/tests");
+    try project.tmp.dir.writeFile(io, .{ .sub_path = "ts+tsx/no-nested-ternary.kata", .data = "rule no-nested-ternary {}\n" });
+    try project.tmp.dir.writeFile(io, .{ .sub_path = "ts+tsx/tests/no-nested-ternary.ts", .data = "const x = 1;\n" });
+
+    const path = try project.path("ts+tsx/tests/no-nested-ternary.ts");
+
+    try std.testing.expect(try isFixturePath(io, path));
+}
+
+test "rules: isFixturePath ignores a tests file without a sibling kata rule" {
+    const TmpProject = @import("../tests/fs/utils.zig").TmpProject;
+
+    const io = std.testing.io;
+
+    const project = try TmpProject.init();
+    defer project.deinit();
+
+    try project.tmp.dir.createDirPath(io, "src/tests");
+    try project.tmp.dir.writeFile(io, .{ .sub_path = "src/tests/user.ts", .data = "const x = 1;\n" });
+
+    const path = try project.path("src/tests/user.ts");
+
+    try std.testing.expect(!try isFixturePath(io, path));
+}
+
+test "rules: isFixturePath ignores files outside a tests directory" {
+    const TmpProject = @import("../tests/fs/utils.zig").TmpProject;
+
+    const io = std.testing.io;
+
+    const project = try TmpProject.init();
+    defer project.deinit();
+
+    try project.tmp.dir.createDirPath(io, "ts+tsx");
+    try project.tmp.dir.writeFile(io, .{ .sub_path = "ts+tsx/no-nested-ternary.kata", .data = "rule no-nested-ternary {}\n" });
+    try project.tmp.dir.writeFile(io, .{ .sub_path = "ts+tsx/plain.ts", .data = "const x = 1;\n" });
+
+    const path = try project.path("ts+tsx/plain.ts");
+
+    try std.testing.expect(!try isFixturePath(io, path));
 }

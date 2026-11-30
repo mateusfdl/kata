@@ -11,7 +11,9 @@ pub fn deleteAbsolute(io: std.Io, socket_path: []const u8) void {
 
 pub fn installTeardown(socket_path: []const u8) void {
     if (socket_path.len >= teardown_path_buf.len) return;
+
     @memcpy(teardown_path_buf[0..socket_path.len], socket_path);
+
     teardown_path_buf[socket_path.len] = 0;
     teardown_path_len = socket_path.len;
 

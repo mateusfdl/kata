@@ -3,6 +3,10 @@ const std = @import("std");
 const dsl = @import("dsl");
 const lint = @import("engine");
 const sources = @import("sources.zig");
+const test_fs = @import("tests/fs/utils.zig");
+
+pub const TmpProject = test_fs.TmpProject;
+pub const relativeTmpPath = test_fs.relativeTmpPath;
 
 const config = sources.config;
 const context = sources.context;
@@ -34,37 +38,6 @@ pub const kata_local_new =
     \\  emit @match { message "new body, strictly longer than the old one" }
     \\}
 ;
-
-pub const TmpProject = struct {
-    tmp: std.testing.TmpDir,
-    arena: std.heap.ArenaAllocator,
-    root: []const u8,
-
-    pub fn init() !*TmpProject {
-        const gpa = std.testing.allocator;
-        const self = try gpa.create(TmpProject);
-        self.* = .{
-            .tmp = std.testing.tmpDir(.{}),
-            .arena = .init(gpa),
-            .root = undefined,
-        };
-        var rel_buf: [256]u8 = undefined;
-        const rel = try relativeTmpPath(&rel_buf, &self.tmp.sub_path);
-        self.root = try self.arena.allocator().dupe(u8, rel);
-        return self;
-    }
-
-    pub fn deinit(self: *TmpProject) void {
-        const gpa = std.testing.allocator;
-        self.tmp.cleanup();
-        self.arena.deinit();
-        gpa.destroy(self);
-    }
-
-    pub fn path(self: *TmpProject, sub: []const u8) ![]const u8 {
-        return std.fmt.allocPrint(self.arena.allocator(), "{s}/{s}", .{ self.root, sub });
-    }
-};
 
 pub fn resolver(user_rules_dir: ?[]const u8, global: ?*const config.Config) context.Resolver {
     return .{
@@ -107,10 +80,6 @@ pub const no_as_any_rule =
     \\  emit @match { message "as any[] is not allowed" }
     \\}
 ;
-
-pub fn relativeTmpPath(buf: []u8, sub_path: []const u8) ![]u8 {
-    return std.fmt.bufPrint(buf, ".zig-cache/tmp/{s}", .{sub_path});
-}
 
 pub fn runGit(gpa: std.mem.Allocator, io: std.Io, dir: std.Io.Dir, argv: []const []const u8) !void {
     const result = std.process.run(gpa, io, .{ .argv = argv, .cwd = .{ .dir = dir } }) catch |err| switch (err) {

@@ -2,6 +2,7 @@ const std = @import("std");
 
 test {
     std.testing.refAllDecls(@This());
+    std.testing.refAllDecls(@import("fs.zig"));
 }
 
 comptime {
@@ -37,11 +38,6 @@ comptime {
     _ = @import("git/git_test.zig");
     _ = @import("git/ignore_parity_test.zig");
     _ = @import("git/ignore_test.zig");
-    _ = @import("fs/source_test.zig");
-    _ = @import("fs/discover_test.zig");
-    _ = @import("fs/process_test.zig");
-    _ = @import("fs/clean_file_cache_test.zig");
-    _ = @import("fs/rules_test.zig");
     _ = @import("cli/new_rule_test.zig");
     _ = @import("cli/test_rules_test.zig");
 }

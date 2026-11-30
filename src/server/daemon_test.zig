@@ -293,6 +293,33 @@ const fixed_order_service_src =
     "  create() {}\n" ++
     "}\n";
 
+test "daemon: indexing keeps source paths and skips ignored files and rule fixtures" {
+    const gpa = std.testing.allocator;
+    const io = std.testing.io;
+    const project = try test_fixture.TmpProject.init();
+    defer project.deinit();
+    const dir = project.tmp.dir;
+
+    try dir.createDirPath(io, ".git");
+    try dir.createDirPath(io, "rules/ts/tests");
+    try dir.writeFile(io, .{ .sub_path = ".gitignore", .data = "generated.ts\n" });
+    try dir.writeFile(io, .{ .sub_path = "rules/ts/example.kata", .data = test_fixture.kata_ident });
+    for ([_][]const u8{ "first.ts", "second.ts", "generated.ts", "rules/ts/tests/example.ts" }) |path| {
+        try dir.writeFile(io, .{ .sub_path = path, .data = "export const x = 1;" });
+    }
+
+    var f = try newFixture(gpa);
+    defer f.deinit();
+    var state = try lint.Project.init(gpa, &f.engine, &repository_isolation);
+    defer state.deinit();
+    try daemon.buildIndex(io, gpa, project.root, &state);
+
+    try std.testing.expectEqual(true, state.remove(try project.path("first.ts")));
+    try std.testing.expectEqual(true, state.remove(try project.path("second.ts")));
+    try std.testing.expectEqual(false, state.remove(try project.path("generated.ts")));
+    try std.testing.expectEqual(false, state.remove(try project.path("rules/ts/tests/example.ts")));
+}
+
 test "daemon: project rules report violations for the linted file only" {
     const gpa = std.testing.allocator;
     var arena = std.heap.ArenaAllocator.init(gpa);
