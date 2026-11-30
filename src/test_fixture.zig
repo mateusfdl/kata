@@ -5,6 +5,7 @@ const lint = @import("engine");
 const sources = @import("sources.zig");
 const test_fs = @import("tests/fs/utils.zig");
 
+pub const runGit = @import("tests/git/utils.zig").runGit;
 pub const TmpProject = test_fs.TmpProject;
 pub const relativeTmpPath = test_fs.relativeTmpPath;
 
@@ -80,17 +81,6 @@ pub const no_as_any_rule =
     \\  emit @match { message "as any[] is not allowed" }
     \\}
 ;
-
-pub fn runGit(gpa: std.mem.Allocator, io: std.Io, dir: std.Io.Dir, argv: []const []const u8) !void {
-    const result = std.process.run(gpa, io, .{ .argv = argv, .cwd = .{ .dir = dir } }) catch |err| switch (err) {
-        error.FileNotFound => return error.SkipZigTest,
-
-        else => return err,
-    };
-    defer gpa.free(result.stdout);
-    defer gpa.free(result.stderr);
-    try std.testing.expectEqual(std.process.Child.Term{ .exited = 0 }, result.term);
-}
 
 pub const Fixture = struct {
     allocator: std.mem.Allocator,

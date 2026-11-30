@@ -1,7 +1,7 @@
 const std = @import("std");
 
 const file = @import("file.zig");
-const FileWalker = @import("file_walker.zig");
+const git = @import("git");
 const language = @import("engine").language;
 
 pub const max_file_bytes: usize = 4 * 1024 * 1024;
@@ -13,7 +13,7 @@ pub const File = struct {
 };
 
 pub const Walker = struct {
-    files: FileWalker,
+    files: git.FileWalker,
     scratch: std.heap.ArenaAllocator,
     target: []const u8,
 
@@ -22,7 +22,7 @@ pub const Walker = struct {
         errdefer gpa.free(path);
 
         return .{
-            .files = try FileWalker.open(io, gpa, target),
+            .files = try git.FileWalker.open(io, gpa, target),
             .scratch = .init(gpa),
             .target = path,
         };

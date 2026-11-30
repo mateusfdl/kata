@@ -35,9 +35,7 @@ comptime {
     _ = @import("sources/config_test.zig");
     _ = @import("sources/context_test.zig");
     _ = @import("sources/loader_test.zig");
-    _ = @import("git/git_test.zig");
     _ = @import("git/ignore_parity_test.zig");
-    _ = @import("git/ignore_test.zig");
     _ = @import("cli/new_rule_test.zig");
     _ = @import("cli/test_rules_test.zig");
 }

@@ -1,6 +1,6 @@
 const std = @import("std");
 
-pub const Verdict = enum { ignored, included, unmatched };
+pub const Verdict = enum { ignored, included };
 
 pub const default_patterns =
     ".git/\n" ++
@@ -13,114 +13,10 @@ pub const default_patterns =
     "*.min.js\n" ++
     "*.min.css\n";
 
-pub const Stack = struct {
-    arena: std.mem.Allocator,
-    scopes: std.ArrayList(Scope),
-    excluded: std.ArrayList([]const u8),
-
-    pub fn init(arena: std.mem.Allocator) error{OutOfMemory}!Stack {
-        var stack: Stack = .{ .arena = arena, .scopes = .empty, .excluded = .empty };
-        try stack.scopes.append(arena, try Scope.parse(arena, "", default_patterns));
-
-        return stack;
-    }
-
-    pub fn pushScope(stack: *Stack, dir_path: []const u8, bytes: []const u8) error{OutOfMemory}!void {
-        const duped = try stack.arena.dupe(u8, dir_path);
-
-        try stack.scopes.append(stack.arena, try Scope.parse(stack.arena, duped, bytes));
-    }
-
-    pub fn pushExcluded(stack: *Stack, dir_path: []const u8) error{OutOfMemory}!void {
-        try stack.excluded.append(stack.arena, try stack.arena.dupe(u8, dir_path));
-    }
-
-    pub fn popTo(stack: *Stack, entry_path: []const u8) void {
-        while (stack.scopes.items.len > 0) {
-            const top = stack.scopes.items[stack.scopes.items.len - 1];
-            if (top.dir_path.len == 0 or relativeTo(entry_path, top.dir_path) != null) break;
-
-            _ = stack.scopes.pop();
-        }
-
-        while (stack.excluded.items.len > 0) {
-            const top = stack.excluded.items[stack.excluded.items.len - 1];
-
-            if (relativeTo(entry_path, top) != null) break;
-
-            _ = stack.excluded.pop();
-        }
-    }
-
-    pub fn decide(stack: *const Stack, rel_path: []const u8, is_dir: bool) Verdict {
-        for (stack.excluded.items) |dir| {
-            if (relativeTo(rel_path, dir) != null) return .ignored;
-        }
-
-        var i = stack.scopes.items.len;
-        while (i > 0) {
-            i -= 1;
-            const scope = stack.scopes.items[i];
-            const rel = relativeTo(rel_path, scope.dir_path) orelse continue;
-
-            if (scope.match(rel, is_dir)) |verdict| return verdict;
-        }
-
-        return .unmatched;
-    }
-
-    pub fn negationCouldMatchUnder(stack: *const Stack, dir_path: []const u8) bool {
-        for (stack.scopes.items) |scope| {
-            const rel = relativeTo(dir_path, scope.dir_path) orelse continue;
-            for (scope.patterns) |pattern| {
-                if (!pattern.negated) continue;
-                if (!pattern.anchored) return true;
-                if (anchoredCouldMatchUnder(pattern.segments, rel)) return true;
-            }
-        }
-
-        return false;
-    }
-};
-
-fn relativeTo(path: []const u8, dir: []const u8) ?[]const u8 {
-    if (dir.len == 0) return path;
-    if (path.len <= dir.len) return null;
-    if (!std.mem.startsWith(u8, path, dir) or path[dir.len] != '/') return null;
-
-    return path[dir.len + 1 ..];
-}
-
-fn anchoredCouldMatchUnder(segments: []const []const u8, rel: []const u8) bool {
-    var parts = std.mem.splitScalar(u8, rel, '/');
-    var i: usize = 0;
-    while (parts.next()) |part| {
-        if (i >= segments.len) {
-            return false;
-        }
-
-        if (std.mem.eql(u8, segments[i], "**")) {
-            return true;
-        }
-
-        if (!matchSegment(segments[i], part)) {
-            return false;
-        }
-        i += 1;
-    }
-
-    return true;
-}
-
-pub const Scope = struct {
-    dir_path: []const u8,
+pub const Rules = struct {
     patterns: []const Pattern,
 
-    pub fn parse(
-        arena: std.mem.Allocator,
-        dir_path: []const u8,
-        bytes: []const u8,
-    ) error{OutOfMemory}!Scope {
+    pub fn parse(arena: std.mem.Allocator, bytes: []const u8) error{OutOfMemory}!Rules {
         var patterns: std.ArrayList(Pattern) = .empty;
         var lines = std.mem.splitScalar(u8, bytes, '\n');
         while (lines.next()) |line| {
@@ -128,15 +24,13 @@ pub const Scope = struct {
             try patterns.append(arena, pattern);
         }
 
-        return .{ .dir_path = dir_path, .patterns = try patterns.toOwnedSlice(arena) };
+        return .{ .patterns = try patterns.toOwnedSlice(arena) };
     }
 
-    pub fn match(scope: Scope, rel_to_scope: []const u8, is_dir: bool) ?Verdict {
-        var i = scope.patterns.len;
-        while (i > 0) {
-            i -= 1;
-            const pattern = scope.patterns[i];
-            if (pattern.matches(rel_to_scope, is_dir)) {
+    pub fn match(rules: Rules, path: []const u8, is_dir: bool) ?Verdict {
+        var patterns = std.mem.reverseIterator(rules.patterns);
+        while (patterns.next()) |pattern| {
+            if (pattern.matches(path, is_dir)) {
                 return if (pattern.negated) .included else .ignored;
             }
         }
@@ -305,4 +199,250 @@ fn trimTrailingSpaces(line: []const u8) []const u8 {
     }
 
     return line[0..end];
+}
+
+test "gitignore: parse returns null for blank lines and comments" {
+    const expectNoPattern = @import("git-test-matchers").expectNoPattern;
+
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+
+    try expectNoPattern(a, "");
+    try expectNoPattern(a, "   ");
+    try expectNoPattern(a, "# build artifacts");
+    try expectNoPattern(a, "#");
+    try expectNoPattern(a, "# comment\r");
+}
+
+test "gitignore: parse returns null for empty remainders" {
+    const expectNoPattern = @import("git-test-matchers").expectNoPattern;
+
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+
+    try expectNoPattern(a, "!");
+    try expectNoPattern(a, "/");
+    try expectNoPattern(a, "!/");
+    try expectNoPattern(a, "//");
+}
+
+test "gitignore: parse strips carriage returns and unescaped trailing spaces" {
+    const expectPattern = @import("git-test-matchers").expectPattern;
+
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+
+    try expectPattern(a, "foo  ", .{ .segments = &.{"foo"} });
+    try expectPattern(a, "foo\r", .{ .segments = &.{"foo"} });
+    try expectPattern(a, "foo\\ ", .{ .segments = &.{"foo\\ "} });
+    try expectPattern(a, "foo\\  ", .{ .segments = &.{"foo\\ "} });
+}
+
+test "gitignore: parse keeps escaped leading bang and hash as literals" {
+    const expectPattern = @import("git-test-matchers").expectPattern;
+
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+
+    try expectPattern(a, "\\!literal", .{ .segments = &.{"\\!literal"} });
+    try expectPattern(a, "\\#literal", .{ .segments = &.{"\\#literal"} });
+}
+
+test "gitignore: parse negation and dir-only flags" {
+    const expectPattern = @import("git-test-matchers").expectPattern;
+
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+
+    try expectPattern(a, "!keep.ts", .{ .negated = true, .segments = &.{"keep.ts"} });
+    try expectPattern(a, "dist/", .{ .dir_only = true, .segments = &.{"dist"} });
+    try expectPattern(a, "!dist/", .{ .negated = true, .dir_only = true, .segments = &.{"dist"} });
+}
+
+test "gitignore: parse anchoring from any non-trailing slash" {
+    const expectPattern = @import("git-test-matchers").expectPattern;
+
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+
+    try expectPattern(a, "/build", .{ .anchored = true, .segments = &.{"build"} });
+    try expectPattern(a, "a/b", .{ .anchored = true, .segments = &.{ "a", "b" } });
+    try expectPattern(a, "a/b/", .{ .anchored = true, .dir_only = true, .segments = &.{ "a", "b" } });
+    try expectPattern(a, "/foo/", .{ .anchored = true, .dir_only = true, .segments = &.{"foo"} });
+    try expectPattern(a, "build", .{ .segments = &.{"build"} });
+}
+
+test "gitignore: unanchored patterns match the basename at any depth" {
+    const expectMatches = @import("git-test-matchers").expectMatches;
+
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+
+    try expectMatches(a, "*.min.js", "x.min.js", false, true);
+    try expectMatches(a, "*.min.js", "a/b/x.min.js", false, true);
+    try expectMatches(a, "*.min.js", "x.min.jsx", false, false);
+    try expectMatches(a, "a?c", "a/c", false, false);
+    try expectMatches(a, "a?c", "d/abc", false, true);
+}
+
+test "gitignore: segment matcher star and question do not cross separators" {
+    const expectMatches = @import("git-test-matchers").expectMatches;
+
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+
+    try expectMatches(a, "a/*", "a/b", false, true);
+    try expectMatches(a, "a/*", "a/b/c", false, false);
+    try expectMatches(a, "a/*/c", "a/b/c", false, true);
+    try expectMatches(a, "a/*/c", "a/b/d/c", false, false);
+    try expectMatches(a, "a/b?", "a/bc", false, true);
+    try expectMatches(a, "a/b?", "a/b", false, false);
+}
+
+test "gitignore: segment matcher character classes" {
+    const expectMatches = @import("git-test-matchers").expectMatches;
+
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+
+    try expectMatches(a, "[a-c]x", "bx", false, true);
+    try expectMatches(a, "[a-c]x", "dx", false, false);
+    try expectMatches(a, "[!a]x", "bx", false, true);
+    try expectMatches(a, "[!a]x", "ax", false, false);
+    try expectMatches(a, "[^a]x", "bx", false, true);
+    try expectMatches(a, "[0-9x]y", "xy", false, true);
+    try expectMatches(a, "[0-9x]y", "5y", false, true);
+    try expectMatches(a, "[0-9x]y", "ay", false, false);
+    try expectMatches(a, "[a-]z", "az", false, true);
+    try expectMatches(a, "[a-]z", "-z", false, true);
+    try expectMatches(a, "[]a]x", "]x", false, true);
+    try expectMatches(a, "[]a]x", "ax", false, true);
+    try expectMatches(a, "[abc", "[abc", false, true);
+    try expectMatches(a, "[abc", "aabc", false, false);
+}
+
+test "gitignore: segment matcher backslash escapes" {
+    const expectMatches = @import("git-test-matchers").expectMatches;
+
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+
+    try expectMatches(a, "\\*x", "*x", false, true);
+    try expectMatches(a, "\\*x", "ax", false, false);
+    try expectMatches(a, "\\!literal", "!literal", false, true);
+    try expectMatches(a, "\\#literal", "#literal", false, true);
+    try expectMatches(a, "foo\\ ", "foo ", false, true);
+    try expectMatches(a, "foo\\ ", "foo", false, false);
+}
+
+test "gitignore: double-star spans directories" {
+    const expectMatches = @import("git-test-matchers").expectMatches;
+
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+
+    try expectMatches(a, "**/foo", "foo", false, true);
+    try expectMatches(a, "**/foo", "x/y/foo", false, true);
+    try expectMatches(a, "**/foo", "x/y/food", false, false);
+    try expectMatches(a, "a/**", "a", true, false);
+    try expectMatches(a, "a/**", "a/b", false, true);
+    try expectMatches(a, "a/**", "a/b/c", false, true);
+    try expectMatches(a, "a/**/b", "a/b", false, true);
+    try expectMatches(a, "a/**/b", "a/x/y/b", false, true);
+    try expectMatches(a, "a/**/b", "a/x/y/c", false, false);
+}
+
+test "gitignore: dir-only patterns require a directory" {
+    const expectMatches = @import("git-test-matchers").expectMatches;
+
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+
+    try expectMatches(a, "build/", "build", true, true);
+    try expectMatches(a, "build/", "build", false, false);
+    try expectMatches(a, "build/", "a/build", true, true);
+    try expectMatches(a, "**/build/", "a/build", true, true);
+    try expectMatches(a, "**/build/", "a/build", false, false);
+}
+
+test "gitignore: built-in rules distinguish directories and filenames" {
+    const expectVerdict = @import("git-test-matchers").expectVerdict;
+
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const rules = try Rules.parse(arena.allocator(), default_patterns);
+
+    try expectVerdict(rules, "node_modules", true, .ignored);
+    try expectVerdict(rules, ".git", true, .ignored);
+    try expectVerdict(rules, "a/.git", true, .ignored);
+    try expectVerdict(rules, "a/x.min.js", false, .ignored);
+    try expectVerdict(rules, "vendor", false, null);
+    try expectVerdict(rules, "src/a.ts", false, null);
+}
+
+test "gitignore: scope parse drops comments and blank lines" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+
+    const scope = try Rules.parse(arena.allocator(), "# header\n\nnode_modules/\r\n\ndist/\n");
+    try std.testing.expectEqual(@as(usize, 2), scope.patterns.len);
+}
+
+test "gitignore: scope last matching pattern wins" {
+    const expectVerdict = @import("git-test-matchers").expectVerdict;
+
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+
+    const scope = try Rules.parse(arena.allocator(), "logs/*.log\n!logs/keep.log\n");
+    try expectVerdict(scope, "logs/a.log", false, .ignored);
+    try expectVerdict(scope, "logs/keep.log", false, .included);
+    try expectVerdict(scope, "logs/x.txt", false, null);
+}
+
+test "gitignore: scope negation before exclusion loses" {
+    const expectVerdict = @import("git-test-matchers").expectVerdict;
+
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+
+    const scope = try Rules.parse(arena.allocator(), "!keep.log\nkeep*\n");
+    try expectVerdict(scope, "keep.log", false, .ignored);
+}
+
+test "gitignore: scope dir-only patterns skip files" {
+    const expectVerdict = @import("git-test-matchers").expectVerdict;
+
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+
+    const scope = try Rules.parse(arena.allocator(), "build/\n");
+    try expectVerdict(scope, "build", true, .ignored);
+    try expectVerdict(scope, "build", false, null);
+    try expectVerdict(scope, "a/build", true, .ignored);
+}
+
+test "gitignore: parse double-star segments" {
+    const expectPattern = @import("git-test-matchers").expectPattern;
+
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+
+    try expectPattern(a, "**/foo", .{ .anchored = true, .segments = &.{ "**", "foo" } });
+    try expectPattern(a, "a/**/b", .{ .anchored = true, .segments = &.{ "a", "**", "b" } });
+    try expectPattern(a, "a/**", .{ .anchored = true, .segments = &.{ "a", "**" } });
+    try expectPattern(a, "**/build/", .{ .anchored = true, .dir_only = true, .segments = &.{ "**", "build" } });
 }

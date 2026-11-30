@@ -1,7 +1,7 @@
 const std = @import("std");
 
-const git = @import("git");
-const ignore = git.ignore;
+const git = @import("git.zig");
+const ignore = @import("ignore.zig");
 
 const FileWalker = @This();
 const ignore_name = ".gitignore";
@@ -9,7 +9,7 @@ const max_ignore_bytes = 1024 * 1024;
 
 const ActiveScope = struct {
     prefix: []const u8,
-    rules: ignore.Scope,
+    rules: ignore.Rules,
     memory: std.heap.ArenaAllocator,
 };
 
@@ -34,9 +34,7 @@ pub fn open(io: std.Io, gpa: std.mem.Allocator, target: []const u8) !FileWalker 
     errdefer self.deinit();
 
     try self.pushScope("", ignore.default_patterns);
-    var search = std.heap.ArenaAllocator.init(gpa);
-    defer search.deinit();
-    const root = try git.findRoot(io, search.allocator(), absolute) orelse absolute;
+    const root = try git.findRoot(io, gpa, absolute) orelse absolute;
     const prefix = std.mem.trimStart(u8, absolute[root.len..], "/");
     var parts = std.fs.path.componentIterator(prefix);
     while (parts.next()) |part| {
@@ -118,7 +116,7 @@ fn pushScope(self: *FileWalker, base: []const u8, bytes: []const u8) !void {
     var memory = std.heap.ArenaAllocator.init(self.gpa);
     errdefer memory.deinit();
     const arena = memory.allocator();
-    const rules = try ignore.Scope.parse(arena, "", bytes);
+    const rules = try ignore.Rules.parse(arena, bytes);
     const prefix = if (base.len == 0) "" else try std.mem.concat(arena, u8, &.{ base, "/" });
 
     try self.scopes.append(self.gpa, .{ .prefix = prefix, .rules = rules, .memory = memory });

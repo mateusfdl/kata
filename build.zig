@@ -153,6 +153,26 @@ pub fn build(b: *std.Build) void {
     const test_bin_step = b.step("test-bin", "Install unit test binaries into zig-out/bin for debugging");
     test_bin_step.dependOn(&b.addInstallArtifact(unit_tests, .{}).step);
 
+    const git_test_module = b.createModule(.{
+        .root_source_file = b.path("src/git/git.zig"),
+        .target = target,
+        .optimize = optimize,
+    });
+    git_test_module.addImport("path", path_module);
+    git_test_module.addAnonymousImport("fs-test-utils", .{ .root_source_file = b.path("src/tests/fs/utils.zig") });
+    git_test_module.addAnonymousImport("git-test-utils", .{ .root_source_file = b.path("src/tests/git/utils.zig") });
+    git_test_module.addAnonymousImport("git-test-matchers", .{
+        .root_source_file = b.path("src/tests/git/matchers.zig"),
+        .imports = &.{.{ .name = "git", .module = git_test_module }},
+    });
+    const git_unit_tests = b.addTest(.{
+        .name = "git-test",
+        .root_module = git_test_module,
+        .use_llvm = true,
+    });
+    test_step.dependOn(&b.addRunArtifact(git_unit_tests).step);
+    test_bin_step.dependOn(&b.addInstallArtifact(git_unit_tests, .{}).step);
+
     const engine_test_module = b.createModule(.{
         .root_source_file = b.path("src/engine/tests.zig"),
         .target = target,
