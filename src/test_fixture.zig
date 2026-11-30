@@ -5,6 +5,7 @@ const lint = @import("engine");
 const sources = @import("sources.zig");
 const test_fs = @import("tests/fs/utils.zig");
 
+pub const parseGlobal = @import("tests/sources/utils.zig").parseConfig;
 pub const runGit = @import("tests/git/utils.zig").runGit;
 pub const TmpProject = test_fs.TmpProject;
 pub const relativeTmpPath = test_fs.relativeTmpPath;
@@ -47,11 +48,6 @@ pub fn resolver(user_rules_dir: ?[]const u8, global: ?*const config.Config) cont
         .user_rules_dir = user_rules_dir,
         .global_config = global,
     };
-}
-
-pub fn parseGlobal(yaml: []const u8) !config.Config {
-    var diag: config.Diagnostic = .{};
-    return try config.parse(std.testing.allocator, yaml, &diag);
 }
 
 pub fn ruleSource(set: anytype, lang: language.Name, id: []const u8) ?[]const u8 {

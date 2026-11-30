@@ -4,6 +4,7 @@ test {
     std.testing.refAllDecls(@This());
     std.testing.refAllDecls(@import("fs.zig"));
     std.testing.refAllDecls(@import("reports.zig"));
+    std.testing.refAllDecls(@import("sources.zig"));
 }
 
 comptime {
@@ -29,9 +30,7 @@ comptime {
     _ = @import("server/protocol_test.zig");
     _ = @import("server/file_diagnostics_cache_test.zig");
     _ = @import("server/daemon_test.zig");
-    _ = @import("sources/config_test.zig");
-    _ = @import("sources/context_test.zig");
-    _ = @import("sources/loader_test.zig");
+    _ = @import("sources/context_e2e_test.zig");
     _ = @import("git/ignore_parity_test.zig");
     _ = @import("cli/new_rule_test.zig");
     _ = @import("cli/test_rules_test.zig");

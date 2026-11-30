@@ -717,3 +717,1150 @@ fn findSelectionSetting(scope: ?language.Name, id: []const u8, resolved: Resolve
 
     return null;
 }
+
+test "config: empty source yields no settings" {
+    const parseConfig = @import("../tests/sources/utils.zig").parseConfig;
+
+    var cfg = try parseConfig("");
+    defer cfg.deinit();
+    try std.testing.expectEqual(@as(usize, 0), cfg.settings.len);
+}
+
+test "config: only comments yields no settings" {
+    const parseConfig = @import("../tests/sources/utils.zig").parseConfig;
+
+    var cfg = try parseConfig("# this is a comment\n# another\n");
+    defer cfg.deinit();
+    try std.testing.expectEqual(@as(usize, 0), cfg.settings.len);
+}
+
+test "config: retired list keys are unknown" {
+    const expectParseError = @import("../tests/sources/matchers.zig").expectParseError;
+
+    try expectParseError("enabled:\n  - ts/no-console\n", error.UnknownTopLevelKey, 1);
+    try expectParseError("disabled:\n  - ts/no-console\n", error.UnknownTopLevelKey, 1);
+    try expectParseError("warnings:\n  - ts/no-console\n", error.UnknownTopLevelKey, 1);
+}
+
+test "config: warn-on-existing-errors defaults to false" {
+    const parseConfig = @import("../tests/sources/utils.zig").parseConfig;
+
+    var cfg = try parseConfig("");
+    defer cfg.deinit();
+    try std.testing.expectEqual(false, cfg.warn_on_existing_errors);
+}
+
+test "config: parses warn-on-existing-errors true" {
+    const parseConfig = @import("../tests/sources/utils.zig").parseConfig;
+
+    var cfg = try parseConfig("warn-on-existing-errors: true\n");
+    defer cfg.deinit();
+    try std.testing.expectEqual(true, cfg.warn_on_existing_errors);
+}
+
+test "config: parses warn-on-existing-errors false" {
+    const parseConfig = @import("../tests/sources/utils.zig").parseConfig;
+
+    var cfg = try parseConfig("warn-on-existing-errors: false\n");
+    defer cfg.deinit();
+    try std.testing.expectEqual(false, cfg.warn_on_existing_errors);
+}
+
+test "config: warn-on-existing-errors rejects non-boolean values" {
+    const expectParseError = @import("../tests/sources/matchers.zig").expectParseError;
+
+    try expectParseError("warn-on-existing-errors: yes\n", error.InvalidWarnOnExistingErrorsValue, 1);
+}
+
+test "config: CRLF line endings are tolerated" {
+    const parseConfig = @import("../tests/sources/utils.zig").parseConfig;
+
+    var cfg = try parseConfig("rules:\r\n  go:\r\n    no-panic:\r\n");
+    defer cfg.deinit();
+    try std.testing.expectEqual(@as(usize, 1), cfg.settings.len);
+}
+
+test "config: tab in indent is rejected with line number" {
+    const expectParseError = @import("../tests/sources/matchers.zig").expectParseError;
+
+    try expectParseError("rules:\n\tgo:\n", error.TabInIndent, 2);
+}
+
+test "config: unknown top-level key is rejected with line number" {
+    const expectParseError = @import("../tests/sources/matchers.zig").expectParseError;
+
+    try expectParseError("disable:\n  - ts/no-console\n", error.UnknownTopLevelKey, 1);
+}
+
+test "config: malformed exclude item is rejected" {
+    const expectParseError = @import("../tests/sources/matchers.zig").expectParseError;
+
+    try expectParseError("rules:\n  go:\n    no-panic:\n      exclude:\n        -\n", error.MalformedListItem, 5);
+}
+
+test "config: bad indent is rejected" {
+    const expectParseError = @import("../tests/sources/matchers.zig").expectParseError;
+
+    try expectParseError("warn-on-existing-errors: true\n   - ts/no-console\n", error.BadIndent, 2);
+}
+
+test "config: list item without preceding key is rejected" {
+    const expectParseError = @import("../tests/sources/matchers.zig").expectParseError;
+
+    try expectParseError("  - ts/no-console\n", error.UnexpectedListItem, 1);
+}
+
+test "config: content after key without colon is rejected" {
+    const expectParseError = @import("../tests/sources/matchers.zig").expectParseError;
+
+    try expectParseError("rules here\n", error.UnknownTopLevelKey, 1);
+}
+
+test "config: misspelled scalar key reports an unknown key" {
+    const expectParseError = @import("../tests/sources/matchers.zig").expectParseError;
+
+    try expectParseError("warn-on-existing-error: true\n", error.UnknownTopLevelKey, 1);
+}
+
+test "config: inline content after a known key is rejected" {
+    const expectParseError = @import("../tests/sources/matchers.zig").expectParseError;
+
+    try expectParseError("project-rules: no-console\n", error.ContentAfterKey, 1);
+}
+
+test "selection: no configs removes every rule" {
+    const selectionRules = @import("../tests/sources/utils.zig").selectionRules;
+
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    var set = try selectionRules(arena.allocator());
+    defer set.deinit();
+
+    applySelection(&set, try resolve(arena.allocator(), null, null));
+
+    try std.testing.expectEqual(@as(usize, 0), set.get(.ts).len);
+    try std.testing.expectEqual(@as(usize, 0), set.get(.tsx).len);
+    try std.testing.expectEqual(@as(usize, 0), set.get(.go).len);
+}
+
+test "selection: config without rules key removes every rule" {
+    const parseConfig = @import("../tests/sources/utils.zig").parseConfig;
+    const selectionRules = @import("../tests/sources/utils.zig").selectionRules;
+
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    var set = try selectionRules(arena.allocator());
+    defer set.deinit();
+
+    var cfg = try parseConfig("warn-on-existing-errors: true\n");
+    defer cfg.deinit();
+    applySelection(&set, try resolve(arena.allocator(), &cfg, null));
+
+    try std.testing.expectEqual(@as(usize, 0), set.get(.ts).len);
+    try std.testing.expectEqual(@as(usize, 0), set.get(.tsx).len);
+    try std.testing.expectEqual(@as(usize, 0), set.get(.go).len);
+}
+
+test "selection: scoped rule keeps exactly one rule" {
+    const parseConfig = @import("../tests/sources/utils.zig").parseConfig;
+    const selectionRules = @import("../tests/sources/utils.zig").selectionRules;
+    const hasRule = @import("../tests/sources/matchers.zig").hasRule;
+
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    var set = try selectionRules(arena.allocator());
+    defer set.deinit();
+
+    var cfg = try parseConfig("rules:\n  ts:\n    no-console:\n");
+    defer cfg.deinit();
+    applySelection(&set, try resolve(arena.allocator(), &cfg, null));
+
+    try std.testing.expectEqual(@as(usize, 1), set.get(.ts).len);
+    try std.testing.expectEqual(@as(usize, 0), set.get(.tsx).len);
+    try std.testing.expectEqual(@as(usize, 0), set.get(.go).len);
+    try std.testing.expect(hasRule(set.get(.ts), "no-console"));
+}
+
+test "selection: typescript scope keeps the rule in ts and tsx" {
+    const parseConfig = @import("../tests/sources/utils.zig").parseConfig;
+    const selectionRules = @import("../tests/sources/utils.zig").selectionRules;
+    const hasRule = @import("../tests/sources/matchers.zig").hasRule;
+
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    var set = try selectionRules(arena.allocator());
+    defer set.deinit();
+
+    var cfg = try parseConfig("rules:\n  typescript:\n    no-console:\n");
+    defer cfg.deinit();
+    applySelection(&set, try resolve(arena.allocator(), &cfg, null));
+
+    try std.testing.expectEqual(@as(usize, 1), set.get(.ts).len);
+    try std.testing.expectEqual(@as(usize, 1), set.get(.tsx).len);
+    try std.testing.expectEqual(@as(usize, 0), set.get(.go).len);
+    try std.testing.expect(hasRule(set.get(.ts), "no-console"));
+    try std.testing.expect(hasRule(set.get(.tsx), "no-console"));
+}
+
+test "selection: enabled false prunes a rule" {
+    const parseConfig = @import("../tests/sources/utils.zig").parseConfig;
+    const selectionRules = @import("../tests/sources/utils.zig").selectionRules;
+    const hasRule = @import("../tests/sources/matchers.zig").hasRule;
+
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    var set = try selectionRules(arena.allocator());
+    defer set.deinit();
+
+    var cfg = try parseConfig(
+        \\rules:
+        \\  typescript:
+        \\    no-any:
+        \\  ts:
+        \\    no-console:
+        \\      enabled: false
+        \\  tsx:
+        \\    no-console:
+        \\
+    );
+    defer cfg.deinit();
+    applySelection(&set, try resolve(arena.allocator(), &cfg, null));
+
+    try std.testing.expectEqual(@as(usize, 1), set.get(.ts).len);
+    try std.testing.expectEqual(@as(usize, 2), set.get(.tsx).len);
+    try std.testing.expectEqual(@as(usize, 0), set.get(.go).len);
+    try std.testing.expect(!hasRule(set.get(.ts), "no-console"));
+    try std.testing.expect(hasRule(set.get(.ts), "no-any"));
+    try std.testing.expect(hasRule(set.get(.tsx), "no-console"));
+}
+
+test "selection: rule entry matching nothing is ignored" {
+    const parseConfig = @import("../tests/sources/utils.zig").parseConfig;
+    const selectionRules = @import("../tests/sources/utils.zig").selectionRules;
+
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    var set = try selectionRules(arena.allocator());
+    defer set.deinit();
+
+    var cfg = try parseConfig("rules:\n  ts:\n    no-console:\n    made-up:\n    no-such-rule:\n");
+    defer cfg.deinit();
+    applySelection(&set, try resolve(arena.allocator(), &cfg, null));
+
+    try std.testing.expectEqual(@as(usize, 1), set.get(.ts).len);
+    try std.testing.expectEqual(@as(usize, 0), set.get(.tsx).len);
+    try std.testing.expectEqual(@as(usize, 0), set.get(.go).len);
+}
+
+test "config: parses an import-boundary project rule" {
+    const parseConfig = @import("../tests/sources/utils.zig").parseConfig;
+
+    const src =
+        \\project-rules:
+        \\  domain-no-infra:
+        \\    kind: import-boundary
+        \\    from: src/domain/**
+        \\    deny: src/infra/**
+        \\
+    ;
+    var cfg = try parseConfig(src);
+    defer cfg.deinit();
+    try std.testing.expectEqual(@as(usize, 1), cfg.project_rules.len);
+    const r = cfg.project_rules[0];
+    try std.testing.expectEqualStrings("domain-no-infra", r.id);
+    try std.testing.expectEqualStrings("src/domain/**", r.kind.import_boundary.from);
+    try std.testing.expectEqualStrings("src/infra/**", r.kind.import_boundary.deny);
+}
+
+test "config: import-boundary without from is rejected" {
+    const expectParseError = @import("../tests/sources/matchers.zig").expectParseError;
+
+    const src =
+        \\project-rules:
+        \\  domain-no-infra:
+        \\    kind: import-boundary
+        \\    deny: src/infra/**
+        \\
+    ;
+    try expectParseError(src, error.IncompleteImportBoundary, 2);
+}
+
+test "config: import-boundary without deny is rejected" {
+    const expectParseError = @import("../tests/sources/matchers.zig").expectParseError;
+
+    const src =
+        \\project-rules:
+        \\  domain-no-infra:
+        \\    kind: import-boundary
+        \\    from: src/domain/**
+        \\
+    ;
+    try expectParseError(src, error.IncompleteImportBoundary, 2);
+}
+
+test "config: import-boundary with a restricted-callers key is rejected" {
+    const expectParseError = @import("../tests/sources/matchers.zig").expectParseError;
+
+    const src =
+        \\project-rules:
+        \\  domain-no-infra:
+        \\    kind: import-boundary
+        \\    from: src/domain/**
+        \\    deny: src/infra/**
+        \\    callee-suffix: Repository
+        \\
+    ;
+    try expectParseError(src, error.WrongKindProjectRuleKey, 2);
+}
+
+test "config: restricted-callers with an import-boundary key is rejected" {
+    const expectParseError = @import("../tests/sources/matchers.zig").expectParseError;
+
+    const src =
+        \\project-rules:
+        \\  repository-isolation:
+        \\    kind: restricted-callers
+        \\    callee-suffix: Repository
+        \\    caller-suffix: Repository
+        \\    from: src/domain/**
+        \\
+    ;
+    try expectParseError(src, error.WrongKindProjectRuleKey, 2);
+}
+
+test "errorMessage: returns descriptive text for known errors" {
+    try std.testing.expectEqualStrings(
+        "tabs are not allowed in indentation",
+        errorMessage(error.TabInIndent),
+    );
+    try std.testing.expectEqualStrings(
+        "unknown top-level key (expected 'rules', 'project-rules', 'warn-on-existing-errors', 'max-matches-per-file', 'daemon-autostart', or 'cache')",
+        errorMessage(error.UnknownTopLevelKey),
+    );
+    try std.testing.expectEqualStrings(
+        "daemon-autostart must be 'true' or 'false'",
+        errorMessage(error.InvalidDaemonAutostartValue),
+    );
+}
+
+test "config: retired metrics key is an unknown top-level key" {
+    const expectParseError = @import("../tests/sources/matchers.zig").expectParseError;
+
+    try expectParseError("metrics:\n  function-length: 80\n", error.UnknownTopLevelKey, 1);
+}
+
+test "config: parses a project rule" {
+    const parseConfig = @import("../tests/sources/utils.zig").parseConfig;
+
+    const src =
+        \\project-rules:
+        \\  repository-isolation:
+        \\    kind: restricted-callers
+        \\    callee-suffix: Repository
+        \\    caller-suffix: Repository
+        \\
+    ;
+    var cfg = try parseConfig(src);
+    defer cfg.deinit();
+    try std.testing.expectEqual(@as(usize, 1), cfg.project_rules.len);
+    const parsed_rule = cfg.project_rules[0];
+    try std.testing.expectEqualStrings("repository-isolation", parsed_rule.id);
+    try std.testing.expectEqualStrings("Repository", parsed_rule.kind.restricted_callers.callee_suffix);
+    try std.testing.expectEqualStrings("Repository", parsed_rule.kind.restricted_callers.caller_suffix);
+}
+
+test "config: parses multiple project rules alongside other sections" {
+    const parseConfig = @import("../tests/sources/utils.zig").parseConfig;
+
+    const src =
+        \\rules:
+        \\  ts:
+        \\    no-console:
+        \\project-rules:
+        \\  repository-isolation:
+        \\    kind: restricted-callers
+        \\    callee-suffix: Repository
+        \\    caller-suffix: Repository
+        \\  gateway-isolation:
+        \\    kind: restricted-callers
+        \\    callee-suffix: Gateway
+        \\    caller-suffix: Service
+        \\
+    ;
+    var cfg = try parseConfig(src);
+    defer cfg.deinit();
+    try std.testing.expectEqual(@as(usize, 1), cfg.settings.len);
+    try std.testing.expectEqual(@as(usize, 2), cfg.project_rules.len);
+    try std.testing.expectEqualStrings("gateway-isolation", cfg.project_rules[1].id);
+    try std.testing.expectEqualStrings("Gateway", cfg.project_rules[1].kind.restricted_callers.callee_suffix);
+    try std.testing.expectEqualStrings("Service", cfg.project_rules[1].kind.restricted_callers.caller_suffix);
+}
+
+test "config: unknown project rule kind is rejected" {
+    const expectParseError = @import("../tests/sources/matchers.zig").expectParseError;
+
+    const src = "project-rules:\n  r:\n    kind: taint-mode\n";
+    try expectParseError(src, error.UnknownProjectRuleKind, 3);
+}
+
+test "config: project rule without kind is rejected" {
+    const expectParseError = @import("../tests/sources/matchers.zig").expectParseError;
+
+    const src = "project-rules:\n  r:\n    callee-suffix: Repository\n    caller-suffix: Repository\n";
+    try expectParseError(src, error.MissingProjectRuleKind, 2);
+}
+
+test "config: project rule missing suffixes is rejected" {
+    const expectParseError = @import("../tests/sources/matchers.zig").expectParseError;
+
+    const src = "project-rules:\n  r:\n    kind: restricted-callers\n";
+    try expectParseError(src, error.IncompleteRestrictedCallers, 2);
+}
+
+test "config: unknown project rule key is rejected" {
+    const expectParseError = @import("../tests/sources/matchers.zig").expectParseError;
+
+    const src = "project-rules:\n  r:\n    kind: restricted-callers\n    color: red\n";
+    try expectParseError(src, error.UnknownProjectRuleKey, 4);
+}
+
+test "config: project rule property without a rule is rejected" {
+    const expectParseError = @import("../tests/sources/matchers.zig").expectParseError;
+
+    try expectParseError("project-rules:\n    kind: restricted-callers\n", error.BadIndent, 2);
+}
+
+test "config: four-space indent outside project rules is rejected" {
+    const expectParseError = @import("../tests/sources/matchers.zig").expectParseError;
+
+    try expectParseError("warn-on-existing-errors: true\n    - ts/no-console\n", error.BadIndent, 2);
+}
+
+test "config: project rule entry without colon is rejected" {
+    const expectParseError = @import("../tests/sources/matchers.zig").expectParseError;
+
+    try expectParseError("project-rules:\n  repository-isolation\n", error.MalformedProjectRuleEntry, 2);
+}
+
+test "config: top-level keys record presence" {
+    const parseConfig = @import("../tests/sources/utils.zig").parseConfig;
+
+    var cfg = try parseConfig("project-rules:\nwarn-on-existing-errors: false\n");
+    defer cfg.deinit();
+    try std.testing.expectEqual(true, cfg.present.project_rules);
+    try std.testing.expectEqual(true, cfg.present.warn_on_existing_errors);
+}
+
+test "config: empty source records no presence" {
+    const parseConfig = @import("../tests/sources/utils.zig").parseConfig;
+
+    var cfg = try parseConfig("");
+    defer cfg.deinit();
+    try std.testing.expectEqual(false, cfg.present.project_rules);
+    try std.testing.expectEqual(false, cfg.present.warn_on_existing_errors);
+}
+
+test "resolve: no configs yields defaults" {
+    const r = try resolve(std.testing.allocator, null, null);
+    try std.testing.expectEqual(@as(usize, 0), r.settings.len);
+    try std.testing.expectEqual(@as(usize, 0), r.project_rules.len);
+    try std.testing.expectEqual(false, r.warn_on_existing_errors);
+}
+
+test "resolve: global only passes through every key" {
+    const parseConfig = @import("../tests/sources/utils.zig").parseConfig;
+
+    const src =
+        \\rules:
+        \\  go:
+        \\    no-panic:
+        \\warn-on-existing-errors: true
+        \\
+    ;
+    var g = try parseConfig(src);
+    defer g.deinit();
+
+    const r = try resolve(g.arena.allocator(), &g, null);
+    try std.testing.expectEqual(@as(usize, 1), r.settings.len);
+    try std.testing.expectEqualStrings("no-panic", r.settings[0].id);
+    try std.testing.expectEqual(true, r.warn_on_existing_errors);
+}
+
+test "resolve: project empty rules key inherits global settings" {
+    const parseConfig = @import("../tests/sources/utils.zig").parseConfig;
+
+    var g = try parseConfig("rules:\n  ts:\n    no-console:\n");
+    defer g.deinit();
+    var p = try parseConfig("rules:\n");
+    defer p.deinit();
+
+    const r = try resolve(g.arena.allocator(), &g, &p);
+    try std.testing.expectEqual(@as(usize, 1), r.settings.len);
+    try std.testing.expectEqualStrings("no-console", r.settings[0].id);
+}
+
+test "resolve: omitted project keys fall through to global" {
+    const parseConfig = @import("../tests/sources/utils.zig").parseConfig;
+
+    const global_src =
+        \\project-rules:
+        \\  repository-isolation:
+        \\    kind: restricted-callers
+        \\    callee-suffix: Repository
+        \\    caller-suffix: Repository
+        \\
+    ;
+    var g = try parseConfig(global_src);
+    defer g.deinit();
+    var p = try parseConfig("warn-on-existing-errors: true\n");
+    defer p.deinit();
+
+    const r = try resolve(g.arena.allocator(), &g, &p);
+    try std.testing.expectEqual(@as(usize, 1), r.project_rules.len);
+    try std.testing.expectEqualStrings("repository-isolation", r.project_rules[0].id);
+    try std.testing.expectEqual(true, r.warn_on_existing_errors);
+}
+
+test "resolve: explicit project warn-on-existing-errors false overrides global true" {
+    const parseConfig = @import("../tests/sources/utils.zig").parseConfig;
+
+    var g = try parseConfig("warn-on-existing-errors: true\n");
+    defer g.deinit();
+    var p = try parseConfig("warn-on-existing-errors: false\n");
+    defer p.deinit();
+
+    const r = try resolve(g.arena.allocator(), &g, &p);
+    try std.testing.expectEqual(false, r.warn_on_existing_errors);
+}
+
+test "resolve: project rules replace global project rules" {
+    const parseConfig = @import("../tests/sources/utils.zig").parseConfig;
+
+    const global_src =
+        \\project-rules:
+        \\  repo-only-through-service:
+        \\    kind: restricted-callers
+        \\    callee-suffix: Repository
+        \\    caller-suffix: Service
+        \\
+    ;
+    const project_src =
+        \\project-rules:
+        \\  no-domain-to-infra:
+        \\    kind: import-boundary
+        \\    from: src/domain
+        \\    deny: src/infra
+        \\
+    ;
+    var g = try parseConfig(global_src);
+    defer g.deinit();
+    var p = try parseConfig(project_src);
+    defer p.deinit();
+
+    const r = try resolve(g.arena.allocator(), &g, &p);
+    try std.testing.expectEqual(@as(usize, 1), r.project_rules.len);
+    try std.testing.expectEqualStrings("no-domain-to-infra", r.project_rules[0].id);
+}
+
+test "selection: project raws need a project scope entry" {
+    const parseConfig = @import("../tests/sources/utils.zig").parseConfig;
+    const selectionRules = @import("../tests/sources/utils.zig").selectionRules;
+
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    var set = try selectionRules(arena.allocator());
+    defer set.deinit();
+    try set.upsertProject(.{ .id = "isolation", .source = "1" }, .project);
+    try set.upsertProject(.{ .id = "boundaries", .source = "2" }, .project);
+
+    var cfg = try parseConfig("rules:\n  project:\n    isolation:\n");
+    defer cfg.deinit();
+    applySelection(&set, try resolve(arena.allocator(), &cfg, null));
+
+    try std.testing.expectEqual(@as(usize, 1), set.projectRaws().len);
+    try std.testing.expectEqualStrings("isolation", set.projectRaws()[0].id);
+}
+
+test "selection: project scope never enables language rules" {
+    const parseConfig = @import("../tests/sources/utils.zig").parseConfig;
+    const selectionRules = @import("../tests/sources/utils.zig").selectionRules;
+
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    var set = try selectionRules(arena.allocator());
+    defer set.deinit();
+
+    var cfg = try parseConfig("rules:\n  project:\n    no-console:\n");
+    defer cfg.deinit();
+    applySelection(&set, try resolve(arena.allocator(), &cfg, null));
+
+    try std.testing.expectEqual(@as(usize, 0), set.get(.ts).len);
+}
+
+test "selection: project scope enabled false prunes a project raw" {
+    const parseConfig = @import("../tests/sources/utils.zig").parseConfig;
+    const selectionRules = @import("../tests/sources/utils.zig").selectionRules;
+
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    var set = try selectionRules(arena.allocator());
+    defer set.deinit();
+    try set.upsertProject(.{ .id = "isolation", .source = "1" }, .project);
+    try set.upsertProject(.{ .id = "boundaries", .source = "2" }, .project);
+
+    var cfg = try parseConfig("rules:\n  project:\n    isolation:\n    boundaries:\n      enabled: false\n");
+    defer cfg.deinit();
+    applySelection(&set, try resolve(arena.allocator(), &cfg, null));
+
+    try std.testing.expectEqual(@as(usize, 1), set.projectRaws().len);
+    try std.testing.expectEqualStrings("isolation", set.projectRaws()[0].id);
+}
+
+test "resolve: project setting replaces the matching global rule" {
+    const parseConfig = @import("../tests/sources/utils.zig").parseConfig;
+
+    var g = try parseConfig("rules:\n  go:\n    no-panic:\n      severity: warn\n");
+    defer g.deinit();
+    var p = try parseConfig("rules:\n  go:\n    no-panic:\n      enabled: false\n");
+    defer p.deinit();
+
+    const r = try resolve(g.arena.allocator(), &g, &p);
+    try std.testing.expectEqual(@as(usize, 1), r.settings.len);
+    try std.testing.expectEqual(false, r.settings[0].enabled);
+    try std.testing.expectEqual(@as(?lint.diagnostic.Severity, null), r.settings[0].severity);
+}
+
+test "resolve: unlisted rules inherit from global settings" {
+    const parseConfig = @import("../tests/sources/utils.zig").parseConfig;
+
+    var g = try parseConfig("rules:\n  go:\n    no-panic:\n    max-nesting:\n");
+    defer g.deinit();
+    var p = try parseConfig("rules:\n  go:\n    max-nesting:\n      enabled: false\n");
+    defer p.deinit();
+
+    const r = try resolve(g.arena.allocator(), &g, &p);
+    try std.testing.expectEqual(@as(usize, 2), r.settings.len);
+    try std.testing.expectEqualStrings("no-panic", r.settings[0].id);
+    try std.testing.expectEqual(true, r.settings[0].enabled);
+    try std.testing.expectEqualStrings("max-nesting", r.settings[1].id);
+    try std.testing.expectEqual(false, r.settings[1].enabled);
+}
+
+test "resolve: project adds a new rule to the global settings" {
+    const parseConfig = @import("../tests/sources/utils.zig").parseConfig;
+
+    var g = try parseConfig("rules:\n  go:\n    no-panic:\n");
+    defer g.deinit();
+    var p = try parseConfig("rules:\n  ts:\n    no-console:\n");
+    defer p.deinit();
+
+    const r = try resolve(g.arena.allocator(), &g, &p);
+    try std.testing.expectEqual(@as(usize, 2), r.settings.len);
+    try std.testing.expectEqualStrings("no-panic", r.settings[0].id);
+    try std.testing.expectEqual(@as(?language.Name, .ts), r.settings[1].lang);
+    try std.testing.expectEqualStrings("no-console", r.settings[1].id);
+}
+
+test "resolve: project without rules key inherits global settings" {
+    const parseConfig = @import("../tests/sources/utils.zig").parseConfig;
+
+    var g = try parseConfig("rules:\n  go:\n    no-panic:\n");
+    defer g.deinit();
+    var p = try parseConfig("warn-on-existing-errors: true\n");
+    defer p.deinit();
+
+    const r = try resolve(g.arena.allocator(), &g, &p);
+    try std.testing.expectEqual(@as(usize, 1), r.settings.len);
+    try std.testing.expectEqualStrings("no-panic", r.settings[0].id);
+    try std.testing.expectEqual(true, r.warn_on_existing_errors);
+}
+
+test "resolve: narrow ts entry overrides only the ts half of a global typescript entry" {
+    const parseConfig = @import("../tests/sources/utils.zig").parseConfig;
+
+    var g = try parseConfig("rules:\n  typescript:\n    no-any:\n");
+    defer g.deinit();
+    var p = try parseConfig("rules:\n  ts:\n    no-any:\n      enabled: false\n");
+    defer p.deinit();
+
+    const r = try resolve(g.arena.allocator(), &g, &p);
+    try std.testing.expectEqual(@as(usize, 2), r.settings.len);
+    try std.testing.expectEqual(@as(?language.Name, .ts), r.settings[0].lang);
+    try std.testing.expectEqual(false, r.settings[0].enabled);
+    try std.testing.expectEqual(@as(?language.Name, .tsx), r.settings[1].lang);
+    try std.testing.expectEqual(true, r.settings[1].enabled);
+}
+
+test "resolve: project setting overrides a global project scope setting" {
+    const parseConfig = @import("../tests/sources/utils.zig").parseConfig;
+
+    var g = try parseConfig("rules:\n  project:\n    isolation:\n");
+    defer g.deinit();
+    var p = try parseConfig("rules:\n  project:\n    isolation:\n      enabled: false\n");
+    defer p.deinit();
+
+    const r = try resolve(g.arena.allocator(), &g, &p);
+    try std.testing.expectEqual(@as(usize, 1), r.settings.len);
+    try std.testing.expectEqual(true, r.settings[0].project);
+    try std.testing.expectEqual(false, r.settings[0].enabled);
+}
+
+test "rules: empty rules key yields no settings" {
+    const parseConfig = @import("../tests/sources/utils.zig").parseConfig;
+
+    var cfg = try parseConfig("rules:\n");
+    defer cfg.deinit();
+    try std.testing.expectEqual(@as(usize, 0), cfg.settings.len);
+}
+
+test "rules: bare rule entry defaults to enabled" {
+    const parseConfig = @import("../tests/sources/utils.zig").parseConfig;
+
+    var cfg = try parseConfig("rules:\n  go:\n    no-panic:\n");
+    defer cfg.deinit();
+    try std.testing.expectEqual(@as(usize, 1), cfg.settings.len);
+    const s = cfg.settings[0];
+    try std.testing.expectEqual(@as(?language.Name, .go), s.lang);
+    try std.testing.expectEqualStrings("no-panic", s.id);
+    try std.testing.expectEqual(false, s.project);
+    try std.testing.expectEqual(true, s.enabled);
+    try std.testing.expectEqual(@as(?lint.diagnostic.Severity, null), s.severity);
+    try std.testing.expectEqual(@as(usize, 0), s.exclude.len);
+}
+
+test "rules: enabled false is parsed" {
+    const parseConfig = @import("../tests/sources/utils.zig").parseConfig;
+
+    var cfg = try parseConfig("rules:\n  go:\n    max-nesting:\n      enabled: false\n");
+    defer cfg.deinit();
+    try std.testing.expectEqual(@as(usize, 1), cfg.settings.len);
+    try std.testing.expectEqual(false, cfg.settings[0].enabled);
+}
+
+test "rules: enabled true is parsed" {
+    const parseConfig = @import("../tests/sources/utils.zig").parseConfig;
+
+    var cfg = try parseConfig("rules:\n  go:\n    max-nesting:\n      enabled: true\n");
+    defer cfg.deinit();
+    try std.testing.expectEqual(true, cfg.settings[0].enabled);
+}
+
+test "rules: severity warn is parsed" {
+    const parseConfig = @import("../tests/sources/utils.zig").parseConfig;
+
+    var cfg = try parseConfig("rules:\n  go:\n    no-panic:\n      severity: warn\n");
+    defer cfg.deinit();
+    try std.testing.expectEqual(@as(?lint.diagnostic.Severity, .warn), cfg.settings[0].severity);
+}
+
+test "rules: severity error is parsed" {
+    const parseConfig = @import("../tests/sources/utils.zig").parseConfig;
+
+    var cfg = try parseConfig("rules:\n  go:\n    no-panic:\n      severity: error\n");
+    defer cfg.deinit();
+    try std.testing.expectEqual(@as(?lint.diagnostic.Severity, .@"error"), cfg.settings[0].severity);
+}
+
+test "rules: typescript expands to ts and tsx" {
+    const parseConfig = @import("../tests/sources/utils.zig").parseConfig;
+
+    const src =
+        \\rules:
+        \\  typescript:
+        \\    simple-repositories:
+        \\      exclude:
+        \\        - 'test/**/*.ts'
+        \\        - src/gen/**
+        \\
+    ;
+    var cfg = try parseConfig(src);
+    defer cfg.deinit();
+    try std.testing.expectEqual(@as(usize, 2), cfg.settings.len);
+    try std.testing.expectEqual(@as(?language.Name, .ts), cfg.settings[0].lang);
+    try std.testing.expectEqual(@as(?language.Name, .tsx), cfg.settings[1].lang);
+    for (cfg.settings) |s| {
+        try std.testing.expectEqualStrings("simple-repositories", s.id);
+        try std.testing.expectEqual(@as(usize, 2), s.exclude.len);
+        try std.testing.expectEqualStrings("test/**/*.ts", s.exclude[0]);
+        try std.testing.expectEqualStrings("src/gen/**", s.exclude[1]);
+    }
+}
+
+test "rules: zig scope yields a zig setting" {
+    const parseConfig = @import("../tests/sources/utils.zig").parseConfig;
+
+    var cfg = try parseConfig("rules:\n  zig:\n    no-panic:\n");
+    defer cfg.deinit();
+    try std.testing.expectEqual(@as(usize, 1), cfg.settings.len);
+    try std.testing.expectEqual(@as(?language.Name, .zig), cfg.settings[0].lang);
+    try std.testing.expectEqualStrings("no-panic", cfg.settings[0].id);
+}
+
+test "rules: double-quoted exclude item is unquoted" {
+    const parseConfig = @import("../tests/sources/utils.zig").parseConfig;
+
+    var cfg = try parseConfig("rules:\n  go:\n    no-panic:\n      exclude:\n        - \"cmd/**\"\n");
+    defer cfg.deinit();
+    try std.testing.expectEqualStrings("cmd/**", cfg.settings[0].exclude[0]);
+}
+
+test "rules: property after exclude list ends the list" {
+    const parseConfig = @import("../tests/sources/utils.zig").parseConfig;
+
+    const src =
+        \\rules:
+        \\  go:
+        \\    no-panic:
+        \\      exclude:
+        \\        - cmd/**
+        \\      severity: warn
+        \\
+    ;
+    var cfg = try parseConfig(src);
+    defer cfg.deinit();
+    try std.testing.expectEqual(@as(usize, 1), cfg.settings[0].exclude.len);
+    try std.testing.expectEqual(@as(?lint.diagnostic.Severity, .warn), cfg.settings[0].severity);
+}
+
+test "rules: project scope yields a project setting" {
+    const parseConfig = @import("../tests/sources/utils.zig").parseConfig;
+
+    var cfg = try parseConfig("rules:\n  project:\n    isolation:\n");
+    defer cfg.deinit();
+    try std.testing.expectEqual(@as(usize, 1), cfg.settings.len);
+    try std.testing.expectEqual(@as(?language.Name, null), cfg.settings[0].lang);
+    try std.testing.expectEqual(true, cfg.settings[0].project);
+    try std.testing.expectEqualStrings("isolation", cfg.settings[0].id);
+}
+
+test "rules: multiple scopes with comments and blank lines" {
+    const parseConfig = @import("../tests/sources/utils.zig").parseConfig;
+
+    const src =
+        \\rules:
+        \\  go:
+        \\    no-panic:  # keep
+        \\    max-nesting:
+        \\      enabled: false
+        \\
+        \\  ts:
+        \\    no-void:
+        \\warn-on-existing-errors: true
+        \\
+    ;
+    var cfg = try parseConfig(src);
+    defer cfg.deinit();
+    try std.testing.expectEqual(@as(usize, 3), cfg.settings.len);
+    try std.testing.expectEqualStrings("no-panic", cfg.settings[0].id);
+    try std.testing.expectEqual(true, cfg.settings[0].enabled);
+    try std.testing.expectEqualStrings("max-nesting", cfg.settings[1].id);
+    try std.testing.expectEqual(false, cfg.settings[1].enabled);
+    try std.testing.expectEqual(@as(?language.Name, .ts), cfg.settings[2].lang);
+    try std.testing.expectEqualStrings("no-void", cfg.settings[2].id);
+    try std.testing.expectEqual(true, cfg.warn_on_existing_errors);
+}
+
+test "rules: unknown scope is rejected" {
+    const expectParseError = @import("../tests/sources/matchers.zig").expectParseError;
+
+    try expectParseError("rules:\n  rust:\n", error.UnknownScope, 2);
+}
+
+test "rules: scope without colon is rejected" {
+    const expectParseError = @import("../tests/sources/matchers.zig").expectParseError;
+
+    try expectParseError("rules:\n  go\n", error.UnknownScope, 2);
+}
+
+test "rules: unknown rule key is rejected" {
+    const expectParseError = @import("../tests/sources/matchers.zig").expectParseError;
+
+    try expectParseError("rules:\n  go:\n    no-panic:\n      foo: bar\n", error.UnknownRuleKey, 4);
+}
+
+test "rules: invalid enabled value is rejected" {
+    const expectParseError = @import("../tests/sources/matchers.zig").expectParseError;
+
+    try expectParseError("rules:\n  go:\n    no-panic:\n      enabled: yes\n", error.InvalidEnabledValue, 4);
+}
+
+test "rules: invalid severity value is rejected" {
+    const expectParseError = @import("../tests/sources/matchers.zig").expectParseError;
+
+    try expectParseError("rules:\n  go:\n    no-panic:\n      severity: info\n", error.InvalidSeverityValue, 4);
+}
+
+test "rules: duplicate rule is rejected at the second occurrence" {
+    const expectParseError = @import("../tests/sources/matchers.zig").expectParseError;
+
+    const src =
+        \\rules:
+        \\  go:
+        \\    no-panic:
+        \\    no-panic:
+        \\      enabled: false
+        \\
+    ;
+    try expectParseError(src, error.DuplicateRule, 4);
+}
+
+test "rules: typescript and ts overlap is rejected" {
+    const expectParseError = @import("../tests/sources/matchers.zig").expectParseError;
+
+    const src =
+        \\rules:
+        \\  typescript:
+        \\    no-any:
+        \\  ts:
+        \\    no-any:
+        \\
+    ;
+    try expectParseError(src, error.DuplicateRule, 5);
+}
+
+test "rules: invalid rule id is rejected" {
+    const expectParseError = @import("../tests/sources/matchers.zig").expectParseError;
+
+    try expectParseError("rules:\n  go:\n    no.panic:\n", error.InvalidRuleId, 3);
+}
+
+test "rules: rule entry without colon is rejected" {
+    const expectParseError = @import("../tests/sources/matchers.zig").expectParseError;
+
+    try expectParseError("rules:\n  go:\n    no-panic\n", error.MalformedRuleEntry, 3);
+}
+
+test "rules: property without a rule is rejected" {
+    const expectParseError = @import("../tests/sources/matchers.zig").expectParseError;
+
+    try expectParseError("rules:\n  go:\n      enabled: false\n", error.BadIndent, 3);
+}
+
+test "rules: rule entry without a scope is rejected" {
+    const expectParseError = @import("../tests/sources/matchers.zig").expectParseError;
+
+    try expectParseError("rules:\n    no-panic:\n", error.BadIndent, 2);
+}
+
+test "rules: exclude item without exclude key is rejected" {
+    const expectParseError = @import("../tests/sources/matchers.zig").expectParseError;
+
+    try expectParseError("rules:\n  go:\n    no-panic:\n        - cmd/**\n", error.BadIndent, 4);
+}
+
+test "rules: inline content after rules key is rejected" {
+    const expectParseError = @import("../tests/sources/matchers.zig").expectParseError;
+
+    try expectParseError("rules: go\n", error.ContentAfterKey, 1);
+}
+
+test "rules: inline content after scope key is rejected" {
+    const expectParseError = @import("../tests/sources/matchers.zig").expectParseError;
+
+    try expectParseError("rules:\n  go: no-panic\n", error.ContentAfterKey, 2);
+}
+
+test "rules: inline content after exclude key is rejected" {
+    const expectParseError = @import("../tests/sources/matchers.zig").expectParseError;
+
+    try expectParseError("rules:\n  go:\n    no-panic:\n      exclude: cmd/**\n", error.ContentAfterKey, 4);
+}
+
+test "rules: odd indent is rejected" {
+    const expectParseError = @import("../tests/sources/matchers.zig").expectParseError;
+
+    try expectParseError("rules:\n   go:\n", error.BadIndent, 2);
+}
+
+test "rules: fix never is parsed" {
+    const parseConfig = @import("../tests/sources/utils.zig").parseConfig;
+
+    var cfg = try parseConfig("rules:\n  go:\n    no-panic:\n      fix: never\n");
+    defer cfg.deinit();
+    try std.testing.expectEqual(@as(?lint.rule.FixMode, .never), cfg.settings[0].fix);
+}
+
+test "rules: fix unsafe-ok is parsed" {
+    const parseConfig = @import("../tests/sources/utils.zig").parseConfig;
+
+    var cfg = try parseConfig("rules:\n  go:\n    no-panic:\n      fix: unsafe-ok\n");
+    defer cfg.deinit();
+    try std.testing.expectEqual(@as(?lint.rule.FixMode, .unsafe_ok), cfg.settings[0].fix);
+}
+
+test "rules: fix defaults to null" {
+    const parseConfig = @import("../tests/sources/utils.zig").parseConfig;
+
+    var cfg = try parseConfig("rules:\n  go:\n    no-panic:\n      severity: warn\n");
+    defer cfg.deinit();
+    try std.testing.expectEqual(@as(?lint.rule.FixMode, null), cfg.settings[0].fix);
+}
+
+test "rules: fix is rejected on project scope" {
+    const expectParseError = @import("../tests/sources/matchers.zig").expectParseError;
+
+    try expectParseError("rules:\n  project:\n    repository-isolation:\n      fix: never\n", error.UnsupportedProjectFix, 4);
+}
+
+test "rules: invalid fix value is rejected" {
+    const expectParseError = @import("../tests/sources/matchers.zig").expectParseError;
+
+    try expectParseError("rules:\n  go:\n    no-panic:\n      fix: always\n", error.InvalidFixValue, 4);
+}
+
+test "config: max-matches-per-file defaults to absent" {
+    const parseConfig = @import("../tests/sources/utils.zig").parseConfig;
+
+    var cfg = try parseConfig("");
+    defer cfg.deinit();
+    try std.testing.expectEqual(false, cfg.present.max_matches_per_file);
+}
+
+test "config: parses top-level max-matches-per-file" {
+    const parseConfig = @import("../tests/sources/utils.zig").parseConfig;
+
+    var cfg = try parseConfig("max-matches-per-file: 50\n");
+    defer cfg.deinit();
+    try std.testing.expectEqual(true, cfg.present.max_matches_per_file);
+    try std.testing.expectEqual(@as(u32, 50), cfg.max_matches_per_file);
+}
+
+test "config: rejects a non-numeric max-matches-per-file" {
+    const expectParseError = @import("../tests/sources/matchers.zig").expectParseError;
+
+    try expectParseError("max-matches-per-file: lots\n", error.InvalidMaxMatchesValue, 1);
+}
+
+test "rules: max-matches is carried on a language scope" {
+    const parseConfig = @import("../tests/sources/utils.zig").parseConfig;
+
+    var cfg = try parseConfig("rules:\n  ts:\n    no-as-any:\n      max-matches: 10\n");
+    defer cfg.deinit();
+    try std.testing.expectEqual(@as(?u32, 10), cfg.settings[0].max_matches);
+}
+
+test "rules: max-matches zero disables the cap for the rule" {
+    const parseConfig = @import("../tests/sources/utils.zig").parseConfig;
+
+    var cfg = try parseConfig("rules:\n  project:\n    repository-isolation:\n      max-matches: 0\n");
+    defer cfg.deinit();
+    try std.testing.expectEqual(true, cfg.settings[0].project);
+    try std.testing.expectEqual(@as(?u32, 0), cfg.settings[0].max_matches);
+}
+
+test "rules: max-matches defaults to null" {
+    const parseConfig = @import("../tests/sources/utils.zig").parseConfig;
+
+    var cfg = try parseConfig("rules:\n  ts:\n    no-as-any:\n      severity: warn\n");
+    defer cfg.deinit();
+    try std.testing.expectEqual(@as(?u32, null), cfg.settings[0].max_matches);
+}
+
+test "rules: invalid max-matches value is rejected" {
+    const expectParseError = @import("../tests/sources/matchers.zig").expectParseError;
+
+    try expectParseError("rules:\n  ts:\n    no-as-any:\n      max-matches: -1\n", error.InvalidMaxMatchesValue, 4);
+}
+
+test "config: daemon-autostart defaults to absent" {
+    const parseConfig = @import("../tests/sources/utils.zig").parseConfig;
+
+    var cfg = try parseConfig("");
+    defer cfg.deinit();
+    try std.testing.expectEqual(false, cfg.present.daemon_autostart);
+    try std.testing.expectEqual(false, cfg.daemon_autostart);
+}
+
+test "config: parses top-level daemon-autostart" {
+    const parseConfig = @import("../tests/sources/utils.zig").parseConfig;
+
+    var cfg = try parseConfig("daemon-autostart: true\n");
+    defer cfg.deinit();
+    try std.testing.expectEqual(true, cfg.present.daemon_autostart);
+    try std.testing.expectEqual(true, cfg.daemon_autostart);
+}
+
+test "config: rejects a non-boolean daemon-autostart" {
+    const expectParseError = @import("../tests/sources/matchers.zig").expectParseError;
+
+    try expectParseError("daemon-autostart: yes\n", error.InvalidDaemonAutostartValue, 1);
+}
+
+test "config: resolve carries daemon-autostart with a default of false" {
+    const parseConfig = @import("../tests/sources/utils.zig").parseConfig;
+
+    var global = try parseConfig("daemon-autostart: true\n");
+    defer global.deinit();
+    var project = try parseConfig("daemon-autostart: false\n");
+    defer project.deinit();
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+
+    const with_global = try resolve(arena.allocator(), &global, null);
+    try std.testing.expectEqual(true, with_global.daemon_autostart);
+
+    const overridden = try resolve(arena.allocator(), &global, &project);
+    try std.testing.expectEqual(false, overridden.daemon_autostart);
+
+    const without = try resolve(arena.allocator(), null, null);
+    try std.testing.expectEqual(false, without.daemon_autostart);
+}
+
+test "config: cache defaults to absent" {
+    const parseConfig = @import("../tests/sources/utils.zig").parseConfig;
+
+    var cfg = try parseConfig("");
+    defer cfg.deinit();
+    try std.testing.expectEqual(false, cfg.present.cache);
+    try std.testing.expectEqual(false, cfg.cache);
+}
+
+test "config: parses top-level cache" {
+    const parseConfig = @import("../tests/sources/utils.zig").parseConfig;
+
+    var cfg = try parseConfig("cache: true\n");
+    defer cfg.deinit();
+    try std.testing.expectEqual(true, cfg.present.cache);
+    try std.testing.expectEqual(true, cfg.cache);
+}
+
+test "config: rejects a non-boolean cache" {
+    const expectParseError = @import("../tests/sources/matchers.zig").expectParseError;
+
+    try expectParseError("cache: sometimes\n", error.InvalidCacheValue, 1);
+}
+
+test "config: resolve carries cache with a default of false" {
+    const parseConfig = @import("../tests/sources/utils.zig").parseConfig;
+
+    var global = try parseConfig("cache: true\n");
+    defer global.deinit();
+    var project = try parseConfig("cache: false\n");
+    defer project.deinit();
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+
+    const with_global = try resolve(arena.allocator(), &global, null);
+    try std.testing.expectEqual(true, with_global.cache);
+
+    const overridden = try resolve(arena.allocator(), &global, &project);
+    try std.testing.expectEqual(false, overridden.cache);
+
+    const without = try resolve(arena.allocator(), null, null);
+    try std.testing.expectEqual(false, without.cache);
+}
+
+test "config: resolve carries max-matches-per-file with a default of 25" {
+    const parseConfig = @import("../tests/sources/utils.zig").parseConfig;
+
+    var global = try parseConfig("max-matches-per-file: 50\n");
+    defer global.deinit();
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+
+    const with_global = try resolve(arena.allocator(), &global, null);
+    try std.testing.expectEqual(@as(u32, 50), with_global.max_matches_per_file);
+
+    const without = try resolve(arena.allocator(), null, null);
+    try std.testing.expectEqual(@as(u32, 25), without.max_matches_per_file);
+}
