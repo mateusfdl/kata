@@ -62,3 +62,51 @@ pub const Report = struct {
         });
     }
 };
+
+test "text: file renders one line per diagnostic" {
+    const Reporter = @import("dispatch.zig").Reporter;
+    const fixtures = @import("../tests/reports/utils.zig");
+
+    var out: std.Io.Writer.Allocating = .init(std.testing.allocator);
+    defer out.deinit();
+
+    var reporter = Reporter.init(std.testing.allocator, .text, &out.writer, false);
+    try reporter.file("src/app.ts", "const x = 1;\n", &.{
+        fixtures.noConsole(.@"error", ""),
+        fixtures.noConsole(.warn, ""),
+    });
+
+    try std.testing.expectEqualStrings(
+        "src/app.ts:5:3 [no-console] console is not allowed\n" ++
+            "src/app.ts:5:3 warn [no-console] console is not allowed\n",
+        out.written(),
+    );
+}
+
+test "text: project renders the violation path" {
+    const Reporter = @import("dispatch.zig").Reporter;
+    const fixtures = @import("../tests/reports/utils.zig");
+
+    var out: std.Io.Writer.Allocating = .init(std.testing.allocator);
+    defer out.deinit();
+
+    var reporter = Reporter.init(std.testing.allocator, .text, &out.writer, false);
+    try reporter.project(&.{.{ .path = "src/service.ts", .diagnostic = fixtures.noConsole(.@"error", "") }});
+
+    try std.testing.expectEqualStrings(
+        "src/service.ts:5:3 [no-console] console is not allowed\n",
+        out.written(),
+    );
+}
+
+test "text: finish renders the summary" {
+    const Reporter = @import("dispatch.zig").Reporter;
+
+    var out: std.Io.Writer.Allocating = .init(std.testing.allocator);
+    defer out.deinit();
+
+    var reporter = Reporter.init(std.testing.allocator, .text, &out.writer, false);
+    try reporter.finish(.{ .files = 3, .violations = 2, .warnings = 1 }, &.{});
+
+    try std.testing.expectEqualStrings("checked 3 files, 2 violations, 1 warnings\n", out.written());
+}
